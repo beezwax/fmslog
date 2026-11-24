@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.68 - 2026-11-21"
+VERSION = "0.69 - 2026-11-21"
 
 # Only using standard library modules.
 
@@ -2781,10 +2781,10 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
 	parser.add_argument('-p', '--password', help='for FMS console access or API testing')
+	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
 	#parser.add_argument('--ssh', nargs=1, help='use the connection string to fetch logs from remote server')
-	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('--scheduled-script-runs', action='store_true', help='list script schedule runs')
 	parser.add_argument('--start-fms', action='store_true', help='start the FileMaker Server service')
 	parser.add_argument('--stop-fms', action='store_true', help='stop the FileMaker Server service')
@@ -2821,23 +2821,35 @@ def list_active_ports() -> list:
 		# Could've used -F here, but seems easier to process formatted output.
 		lsof_lines = subprocess.run(['sudo','lsof', '-P', '-u', 'fmserver', '+c15'], capture_output=True, text=True).stdout.split('\n')
 		for line in lsof_lines:
-			access_match = re.search ('LISTEN|ESTABLISHED',line)
-			if access_match is None:
+			status_match = re.search(r'(\S+)\s+\((LISTEN|ESTABLISHED)\)\s*$', line)
+			if status_match is None:
 				continue
 
-			if access_match.group(0) == 'LISTEN':
-				items = line.split()
-				port_num = int (re.search(r'\d+',items[8]).group())
-				# process name, IP version, connection, port, type
-				open_list.append (('L', items[0], items[4], items[8], port_num))
+			items = line.split()
+			if len(items) < 5:
+				continue
 
-			elif access_match.group(0) == 'ESTABLISHED':
+			status = status_match.group(2)
+			endpoint = status_match.group(1)
+
+			if status == 'LISTEN':
+				port_match = re.search(r':(\d+)$', endpoint)
+				if port_match is None:
+					continue
+				port_num = int(port_match.group(1))
+				# process name, IP version, connection, port, type
+				open_list.append (('L', items[0], items[4], endpoint, port_num))
+
+			elif status == 'ESTABLISHED':
 				# fmserverd 90834       fmserver   91u     IPv6  0x814de6ad3239a30       0t0                 TCP 172.16.184.175:5003->172.16.184.175:59835 (ESTABLISHED)
-				items = line.split()
 				# select digits after first colon
-				port_num = int (re.search(r':\d+',items[8]).group()[1:])
+				local_endpoint = endpoint.split('->', 1)[0]
+				port_match = re.search(r':(\d+)$', local_endpoint)
+				if port_match is None:
+					continue
+				port_num = int(port_match.group(1))
 				# process name, IP version, connection, port
-				open_list.append (('E', items[0], items[4], items[8], port_num))
+				open_list.append (('E', items[0], items[4], endpoint, port_num))
 				
 		# remove duplicates (eg, nginx)
 		open_list = list (set (open_list))
@@ -3473,7 +3485,7 @@ def print_backup_runs (log_path: str = None):
 					key = 'clone' if result_match.group(1) == 'Clone' else 'check'
 					run[key].append ((result_match.group(2), result_match.group(3)))
 
-	def result_summary (run, key):
+	def result_summary (run, key) -> str:
 		results = run[key]
 		if not results:
 			return 'unknown' if run['ambiguous'] else 'not logged'
@@ -4048,7 +4060,7 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 	"""
 
 	line_list = []
-	line_count = count
+	line_count = count # Expected number of lines to print, but may be adjusted.
 
 	log_path =  get_log_path (log_name)
 
@@ -4074,6 +4086,8 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 
 	if log_name == 'syslog':
 		# On macOS, the system log is not a regular text file, so we need to read it differently.
+		# We don't currently limit the number of lines read from the system log, so it will
+		# redefine 'line_count' based on the actual number of lines printed.
 		line_count = print_system_log (line_count)
 
 	else:
@@ -4097,36 +4111,29 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 			# Remove the header line, we'll be using our own
 			del line_list[0]
 
-	if succinct and 'shtb' in LOG_SPECS[log_name].keys():
-		for line_num in line_list:
-			line = strip_line (log_name, linecache.getline (log_path, line_num))
-			try:
-				print (expand_tabs_for_line (log_name, line), end='')
-			except BrokenPipeError:
-				# Catch errors if output is piped and the other end closes prematurely (eg, using `head`).
-				# Use below to avoid a later error when Python flushes stdout
-				devnull = os.open(os.devnull, os.O_WRONLY)
-				os.dup2(devnull, sys.stdout.fileno())
-				line_count = -line_count
-				# devnull will be closed when Python exits.
-				break
+	use_succinct = succinct and 'shtb' in LOG_SPECS[log_name].keys()
 
-	else:		
-		for line_num in line_list:
+	for line_num in line_list:
+		line = linecache.getline (log_path, line_num)
+		if use_succinct:
+			line = strip_line (log_name, line)
+		try:
+			print (expand_tabs_for_line (log_name, line), end='')
+		except BrokenPipeError:
+			# Catch errors if output is piped and the other end closes prematurely (eg, using `head`).
+			# Use below to avoid a later error when Python flushes stdout
+			devnull = os.open(os.devnull, os.O_WRONLY)
 			try:
-				print (expand_tabs_for_line (log_name, linecache.getline (log_path, line_num)),end='')
-			except BrokenPipeError:
-				devnull = os.open(os.devnull, os.O_WRONLY)
 				os.dup2(devnull, sys.stdout.fileno())
-				line_count = -line_count
-				# devnull will be closed when Python exits.
-				break
-
+			finally:
+				os.close(devnull)
+			line_count = -line_count
+			break
+	
 	if line_count > 0:
 		return line_count + header_count
 	else:
 		return -3
-
 
 #
 #	p r i n t _ t l s _ v e r s i o n
@@ -4611,7 +4618,7 @@ class TailPrint:
 		
 		try:
 			with ExitStack() as stack:
-				#with open(self.tailed_file) as file_:
+				# Files opened below will be managed by the ExitStack context.
 				file_list = [stack.enter_context(open (fpath, 'r', encoding='utf-8')) for fpath in self.log_paths]
 				# Files will be closed when the ExitStack context exits.
 				for file in file_list:

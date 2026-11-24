@@ -11,6 +11,7 @@ Some things that it does that using just tail, head, or Get-Content don't:
 - connectivity tests for 10 different FMS endpoints
 - list versions of FMS components (NodeJS, Tomcat, etc.)
 - capture copies of log files
+- verify connectivity
 
 Design Goals:
 - very simple installation
@@ -59,7 +60,7 @@ positional arguments (log name):
 
 options:
   -B, --backups             list scheduled backup sets present, including total number of files and size
-  --backup-runs             report backup runs recorded in the Event log
+  --backup-runs             list backup runs recorded in the Event log
   -b, --begin BEGIN         start at first message on or after time or time interval in BEGIN
   -C, --check-connectivity [HOST]
                             test connectivity to FMS components, optionally using HOST for only external tests
@@ -71,7 +72,7 @@ options:
   -h, --head                display the start of the specified log files instead of its tail
   --help                    display command details
   -H, --headers-off         turn off headers for all logs
-  --host-info               extended list of server configuration settings using the CLI and FMS Admin API; requires admin console credentials (-u and -p)
+  --host-info               extended list of server configuration settings using the CLI and FMS Admin API; requires admin console credentials
   -i, --ignore-case         make filter's regex case insensitive
   -k, --close-databases     close any open databases
   -L, --list                list all log files and crash reports, including size, date created & modified, sorted by modification time

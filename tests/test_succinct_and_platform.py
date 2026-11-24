@@ -4,6 +4,7 @@ from contextlib import redirect_stdout
 import datetime
 import io
 from pathlib import Path
+import re
 import runpy
 from types import SimpleNamespace
 import unittest
@@ -15,7 +16,7 @@ TREE = ast.parse(SOURCE.read_text(encoding='utf-8'))
 FUNCTIONS = [
 	node for node in TREE.body
 	if isinstance(node, ast.FunctionDef)
-	and node.name in ('strip_line', 'print_crash_reports', 'print_system_log')
+	and node.name in ('strip_line', 'list_active_ports', 'print_crash_reports', 'print_system_log')
 ]
 NAMESPACE = {}
 exec(compile(ast.Module(body=FUNCTIONS, type_ignores=[]), str(SOURCE), 'exec'), NAMESPACE)
@@ -86,6 +87,26 @@ class PlatformImportTests(unittest.TestCase):
 					NAMESPACE['print_crash_reports']()
 				pwd.getpwnam.assert_called_once_with('fmserver')
 				self.assertIn('fmserver user not found', output.getvalue())
+
+
+class ActivePortsTests(unittest.TestCase):
+	def test_linux_lsof_accepts_variable_columns_and_skips_malformed_rows(self):
+		lsof_output = '\n'.join([
+			'fmserverd 123 fmserver 10u IPv4 1234 0t0 TCP *:5003 (LISTEN)',
+			'fmserverd 124 fmserver 11u IPv6 1235 0t0 TCP [::1]:59999->[::1]:59835 (ESTABLISHED)',
+			'fmserverd 125 fmserver 12u IPv4 1236 0t0 TCP malformed (LISTEN)',
+			'not enough',
+		])
+		run = Mock(return_value=SimpleNamespace(stdout=lsof_output, stderr='', returncode=0))
+		with (
+			patch.dict(NAMESPACE, re=re, platform=SimpleNamespace(system=lambda: 'Linux'),
+				subprocess=SimpleNamespace(run=run), sudo_preflight=Mock()),
+		):
+			ports = NAMESPACE['list_active_ports']()
+		self.assertEqual(ports, [
+			('L', 'fmserverd', 'IPv4', '*:5003', 5003),
+			('E', 'fmserverd', 'IPv6', '[::1]:59999->[::1]:59835', 59999),
+		])
 
 
 class SystemLogTests(unittest.TestCase):
