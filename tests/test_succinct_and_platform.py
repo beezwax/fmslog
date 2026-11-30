@@ -3,9 +3,11 @@ import builtins
 from contextlib import redirect_stdout
 import datetime
 import io
+import linecache
 from pathlib import Path
 import re
 import runpy
+import tempfile
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
@@ -18,7 +20,7 @@ FUNCTIONS = [
 	if isinstance(node, ast.FunctionDef)
 	and node.name in ('strip_line', 'list_active_ports', 'print_crash_reports', 'print_system_log')
 ]
-NAMESPACE = {}
+NAMESPACE = {'re': re}
 exec(compile(ast.Module(body=FUNCTIONS, type_ignores=[]), str(SOURCE), 'exec'), NAMESPACE)
 strip_line = NAMESPACE['strip_line']
 
@@ -50,6 +52,73 @@ class SuccinctOutputTests(unittest.TestCase):
 	def test_other_logs_are_unchanged(self):
 		line = '2025-10-16 15:46:18.054 -0700\tmessage\n'
 		self.assertEqual(strip_line('fmsdebug', line), line)
+
+	def test_topcall_without_timezone_is_unchanged(self):
+		line = '2025-10-16 15:46:18.054\t166630.877193\tClient\n'
+		self.assertEqual(strip_line('topcall', line), line)
+
+
+class TopCallOutputTests(unittest.TestCase):
+	def test_succinct_output_aligns_and_preserves_fields(self):
+		specs = next(
+			node.value for node in TREE.body
+			if isinstance(node, ast.Assign)
+			and any(isinstance(target, ast.Name) and target.id == 'LOG_SPECS_BASE' for target in node.targets)
+		)
+		topcall_node = next(
+			value for key, value in zip(specs.keys, specs.values)
+			if isinstance(key, ast.Constant) and key.value == 'topcall'
+		)
+		topcall = eval(compile(ast.Expression(topcall_node), str(SOURCE), 'eval'))
+		nodes = [
+			node for node in TREE.body
+			if isinstance(node, (ast.FunctionDef, ast.ClassDef))
+			and node.name in ('strip_line', 'expand_tabs_for_line', 'print_log_header',
+				'print_tail', 'print_head', 'read_tail', 'TailPrint')
+		]
+		namespace = {
+			're': re, 'linecache': linecache,
+			'LOG_SPECS': {'topcall': topcall}, 'SUCCINCT_MODE': True,
+			'TRUNCATE_MODE': False, 'TIMESTAMP_START': None, 'FILTER_REGEX': None,
+			'LAST_LOG_PRINTED': 'topcall', 'FileCheckError': ValueError,
+			'check_file_validity': lambda path: None,
+			'TerminalColors': SimpleNamespace(BOLD='', END=''),
+		}
+		exec(compile(ast.Module(body=nodes, type_ignores=[]), str(SOURCE), 'exec'), namespace)
+		fields = ['2025-10-16 15:46:18.054 -0700', '166630.877193', '166635.541004',
+			'4663811', 'Query (Find)', 'Tool::table', '509', '33', '4663811',
+			'0', '235659', 'Client']
+		line = '\t'.join(fields) + '\n'
+		with tempfile.TemporaryDirectory() as directory:
+			path = Path(directory) / 'TopCallStats.log'
+			path.write_text('file header\n' + line, encoding='utf-8')
+			namespace['get_log_path'] = lambda name: str(path)
+			for mode in ('tail', 'head', 'follow'):
+				with self.subTest(mode=mode), redirect_stdout(io.StringIO()) as output:
+					if mode == 'follow':
+						namespace['TailPrint'].__new__(namespace['TailPrint']).print_line('topcall', line)
+					else:
+						namespace['print_' + mode]('topcall', 3, True, True)
+				lines = output.getvalue().splitlines()
+				row = lines[-1]
+				positions = [0] + topcall['shtb']
+				values = [fields[0][:23]] + fields[1:]
+				for position, value in zip(positions, values):
+					self.assertEqual(row[position:position + len(value)], value)
+				self.assertNotIn('-0700', row)
+				if mode != 'follow':
+					labels = ['TIMESTAMP', 'START', 'END', 'ELAPSED', 'OPERATION', 'TARGET',
+						'IN', 'OUT', 'ELAPSED', 'WAIT', 'I/O', 'CLIENT NAME']
+					for position, label in zip(positions, labels):
+						self.assertEqual(lines[-2][position:position + len(label)], label)
+			namespace['SUCCINCT_MODE'] = False
+			for mode in ('tail', 'head', 'follow'):
+				with self.subTest(mode=mode, succinct=False), redirect_stdout(io.StringIO()) as output:
+					if mode == 'follow':
+						namespace['TailPrint'].__new__(namespace['TailPrint']).print_line('topcall', line)
+					else:
+						namespace['print_' + mode]('topcall', 3, True, False)
+				self.assertIn(fields[0], output.getvalue().splitlines()[-1])
 
 
 class PlatformImportTests(unittest.TestCase):

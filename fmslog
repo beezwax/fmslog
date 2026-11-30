@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.69 - 2026-11-21"
+VERSION = "0.70 - 2026-11-29"
 
 # Only using standard library modules.
 
@@ -405,10 +405,12 @@ LOG_SPECS_BASE = {
 		'lghd': True,
 		#        ---------1---------2---------3---------4---------5---------6---------7---------8---------9---------0---------1---------2---------3---------4---------5---------6---------7---------8---------9---------0---------
 		#			2025-10-31 22:12:31.419 -0700   166630.877193  166635.541004  4663811   Query (Find)                     Tool::table(181)::field definitions(356)     509        33         4663811    0        235659   tool-beezwax-net (172.30.8.236) [172.30.8.236]
-		'head': 'TopCallStats.log               TIME           TIME           TOTAL                                                                                    NET BYTES  NET BYTES  TIME       TIME     TIME\n' + \
-				'TIMESTAMP                      START          END            ELAPSED   OPERATION                         TARGET                                       IN         OUT        ELAPSED    WAIT     I/O       CLIENT NAME',
-		'tbst': [31,46,61,71,105,150,161,172,183,192,202],
-		'shed': 'TIMESTAMP                 Start T.  End T.  Total Elapsed  Operation         Target  Net Bytes In  Net Bytes Out  Elapsed T.  Wait T.  I/O T.  Client name',
+		'head': 'TopCallStats.log               TIME           TIME            TOTAL                                                                                    NET BYTES  NET BYTES  TIME       TIME     TIME\n' + \
+				'TIMESTAMP                      START          END             ELAPSED   OPERATION                         TARGET                                       IN         OUT        ELAPSED    WAIT     I/O       CLIENT NAME',
+		'tbst': [31,46,62,72,106,151,162,173,184,193,203],
+		'shed': 'TopCallStats.log          TIME           TIME            TOTAL                                                                                    NET BYTES  NET BYTES  TIME       TIME     TIME\n' + \
+				'TIMESTAMP                 START          END             ELAPSED   OPERATION                         TARGET                                       IN         OUT        ELAPSED    WAIT     I/O       CLIENT NAME',
+		'shtb': [26,41,56,67,101,146,157,168,179,188,198],
 	},
 	
 	'trimlog': {
@@ -3697,7 +3699,7 @@ def print_log_dir (log_name: str):
 			print (log_dir)
 		except PermissionError:
 			print ('Error: current user does not have permission')
-			sys.exit(1)
+			sys.exit(13)
 		except:
 			print ('Error: could not go to the directory')
 			sys.exit(2)
@@ -3847,7 +3849,10 @@ def print_head (log_name: str, count: int, header: bool, succinct: bool) -> int:
 
 	if line_list:
 		for line_num in line_list:
-			print (expand_tabs_for_line (log_name, linecache.getline (log_path, line_num)), end='')
+			line = linecache.getline (log_path, line_num)
+			if succinct and log_name == 'topcall':
+				line = strip_line (log_name, line)
+			print (expand_tabs_for_line (log_name, line), end='')
 	else:
 		print ('<' + log_name + ' has no messages>')
 
@@ -3945,7 +3950,7 @@ def print_system_log (line_count: int = 100) -> int:
 		if system == 'Darwin':
 			command = ['/usr/bin/log', 'show', '--info', '--predicate', 'processImagePath CONTAINS "fmserverd" or processImagePath CONTAINS "fmsgetpasskey"']
 			if TIMESTAMP_START is None:
-				command.extend(['--last', '1h'])
+				command.extend(['--last', '15m']) # default to last 15 minutes
 			else:
 				command.extend(['--start', TIMESTAMP_START.strftime('%Y-%m-%d %H:%M:%S')])
 		else:
@@ -4079,6 +4084,9 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 		line_count = line_count - header_count
 	else:
 		header_count = 0
+
+	if line_count <= 0:
+		return header_count
 
 	# Below we process the log messages, creating a list of records to later print.
 	
@@ -4548,8 +4556,10 @@ def strip_line (log_name: str, line: str) -> str:
 	if log_name == 'admin':
 		if line [20] == '-':
 			line = line [:20] + line [26:]							# remove timezone
-	if log_name in ['clientstats','topcall']:
+	if log_name == 'clientstats':
 		line = line [:23] + line [29:]								# remove timezone
+	if log_name == 'topcall':
+		line = re.sub (r'^(\d{4}-\d{2}-\d{2} \d{2}:\d{2}:\d{2}\.\d{3}) [+-]\d{4}(?=\t)', r'\1', line, count=1)
 	if log_name == 'dapi':
 		items = line.split('\t')
 		items[0] = items[0][:23]
@@ -4668,6 +4678,8 @@ class TailPrint:
 				print ('===', log_name)
 				LAST_LOG_PRINTED = log_name
 				
+			if SUCCINCT_MODE and log_name == 'topcall':
+				line = strip_line (log_name, line)
 			print (expand_tabs_for_line (log_name, line),end='')
 
 # =================
@@ -4680,7 +4692,7 @@ def watch_file_system(paths, interval: float = 1.0) -> None:
 	"""
 	Watch one or more files or directories and print changes at each interval.
 	Changes beneath directories more than two levels below are summarized.
-	Press Ctrl-C to stop watching.
+	Press Ctrl-C to stop watching. Exits with status code if there is an error.
 	"""
 
 	if isinstance(paths, (str, os.PathLike)):
@@ -4697,7 +4709,8 @@ def watch_file_system(paths, interval: float = 1.0) -> None:
 		raise ValueError('The interval must be a positive finite number')
 	for path in paths:
 		if not os.path.lexists(path):
-			raise FileNotFoundError(path)
+			print_error(f'Error: Path "{path}" does not exist')
+			sys.exit(13)
 
 	def snapshot():
 		entries = {}
