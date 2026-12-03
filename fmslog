@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.70 - 2026-11-29"
+VERSION = "0.71 - 2026-12-03"
 
 # Only using standard library modules.
 
@@ -3540,19 +3540,23 @@ def print_fmtmp_info():
 #	p r i n t _ f m s _ c a c h e _ i n f o
 #
 
+#  .cache .Tmp
+
 def print_fms_cache_info():
 	"""
 	Display information about FMS' cache usage.
 	"""
-	cache_path = os.path.join (BASE_PATH, 'Data', 'Caches')
+	for path_label, path, optional in (
+		('FMS Cache', os.path.join (BASE_PATH, 'Data', 'Caches'), False),
+		('.cache', os.path.join (BASE_PATH, '.cache'), True),
+		('.Tmp', os.path.join (BASE_PATH, '.Tmp'), True),
+	):
+		dir_size,file_count,hl_size = get_folder_stats (path)
 
-	path_label = 'FMS Cache'
-	dir_size,file_count,hl_size = get_folder_stats (cache_path)
-	
-	if dir_size >= 0:
-		print (f'{path_label:24}  {file_count:11,}  {dir_size:16,}                    {cache_path}')
-	else:
-		print ('{:24}  {:>11}  {:>16}                    {}'.format (path_label, '-', '-', cache_path))
+		if dir_size >= 0:
+			print (f'{path_label:24}  {file_count:11,}  {dir_size:16,}                    {path}')
+		elif not optional:
+			print ('{:24}  {:>11}  {:>16}                    {}'.format (path_label, '-', '-', path))
 
 #
 #	p r i n t _ h o s t _ i n f o

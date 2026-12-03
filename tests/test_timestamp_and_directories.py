@@ -19,7 +19,8 @@ FUNCTIONS = [
 	and node.name in (
 		'parse_log_timestamp', 'scan_first_timestamp',
 		'find_closest_to_timestamp', 'read_tail_time', 'print_data_dirs_info',
-		'print_documents_info', 'print_documents_web_info',
+		'print_documents_info', 'print_documents_web_info', 'print_fms_cache_info',
+		'get_folder_stats',
 	)
 ]
 NAMESPACE = {
@@ -107,6 +108,47 @@ class TimestampScanningTests(unittest.TestCase):
 
 
 class DirectoryReportingTests(unittest.TestCase):
+	def test_cache_and_tmp_directories_are_reported_only_when_present(self):
+		with tempfile.TemporaryDirectory() as directory:
+			base = Path(directory)
+			(base / '.cache' / 'nested').mkdir(parents=True)
+			(base / '.cache' / 'nested' / 'data').write_bytes(b'1234')
+			(base / '.Tmp').mkdir()
+			output = io.StringIO()
+			with patch.dict(NAMESPACE, {'BASE_PATH': directory}), redirect_stdout(output):
+				NAMESPACE['print_fms_cache_info']()
+			lines = output.getvalue().splitlines()
+			self.assertEqual(len(lines), 3)
+			for line, label, count, size, path in zip(lines,
+				('FMS Cache', '.cache', '.Tmp'), ('-', '1', '0'), ('-', '4', '0'),
+				(base / 'Data' / 'Caches', base / '.cache', base / '.Tmp')):
+				self.assertEqual(line[:26].strip(), label)
+				self.assertEqual(line[26:37].strip(), count)
+				self.assertEqual(line[39:55].strip(), size)
+				self.assertEqual(line[75:], str(path))
+
+			(base / '.Tmp').rmdir()
+			output = io.StringIO()
+			with patch.dict(NAMESPACE, {'BASE_PATH': directory}), redirect_stdout(output):
+				NAMESPACE['print_fms_cache_info']()
+			self.assertNotIn('.Tmp', output.getvalue())
+			self.assertIn('.cache', output.getvalue())
+
+	def test_existing_cache_is_reported_when_hidden_directories_are_absent(self):
+		with tempfile.TemporaryDirectory() as directory:
+			cache = Path(directory) / 'Data' / 'Caches'
+			cache.mkdir(parents=True)
+			(cache / 'data').write_bytes(b'12345')
+			output = io.StringIO()
+			with patch.dict(NAMESPACE, {'BASE_PATH': directory}), redirect_stdout(output):
+				NAMESPACE['print_fms_cache_info']()
+			lines = output.getvalue().splitlines()
+			self.assertEqual(len(lines), 1)
+			self.assertEqual(lines[0][:26].strip(), 'FMS Cache')
+			self.assertEqual(lines[0][26:37].strip(), '1')
+			self.assertEqual(lines[0][39:55].strip(), '5')
+			self.assertEqual(lines[0][75:], str(cache))
+
 	def test_database_columns_align_for_terminal_and_redirected_output(self):
 		paths = ('/default', '/secure', '/additional1', '/additional2', '/container1', '/container2')
 		for terminal in (False, True):

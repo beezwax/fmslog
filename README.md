@@ -181,6 +181,8 @@ File counts, sizes, hard-link sizes, and paths use consistent columns, including
 container subdirectories and unavailable-directory placeholders.
 If a Default or Secure path cannot be recovered from the Event logs, a warning
 is displayed and reporting continues for the remaining directories.
+The report also includes `.cache` and `.Tmp` under the FileMaker Server base
+directory when present (on macOS, normally `/Library/FileMaker Server`).
 
 The total size values for Default and Secure folders does not include the enclosed RC_Data_FMS folders, which are totaled separately.
 
