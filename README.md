@@ -237,9 +237,9 @@ Display metrics for all processes running under the fmserver user. Metrics inclu
 
 ### -R, --report NAME
 Run a named report. Available report names are:
-`access_count`: list frequency each database was opened, excluding script engine access
-`client_versions`: summarize the client versions used for access
-`device_access`:  lists unique device and database access entries from Access.log
+- `access_count`: list frequency each database was opened, excluding script engine access
+- `client_versions`: summarize the client versions used for access
+- `device_access`:  lists unique device and database access entries from Access.log
 
 ## --scheduled-script-runs
 List start time, duration, schedule name, and script name for all logged script schedule executions.

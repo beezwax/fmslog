@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.72 - 2026-12-09"
+VERSION = "0.73 - 2026-12-23"
 
 # Only using standard library modules.
 
@@ -4985,19 +4985,15 @@ def handle_named_options (args) -> bool:
 		ignore_positionals = True
 
 	if args.report is not None:
-		if args.report not in ('database_device_access', 'client_versions', 'access_count'):
-			print ('Error: unknown report name', file=sys.stderr)
+		if args.report not in ('device_access', 'client_versions', 'access_count'):
+			print_warning ('Error: unknown report name')
 			raise SystemExit (1)
-		try:
-			if args.report == 'database_device_access':
-				report_device_access()
-			elif args.report == 'client_versions':
-				report_client_versions()
-			else:
-				report_access_count()
-		except (FileCheckError, OSError) as e:
-			print ('Error:', e, file=sys.stderr)
-			raise SystemExit (1)
+		if args.report == 'device_access':
+			report_device_access()
+		elif args.report == 'client_versions':
+			report_client_versions()
+		else:
+			report_access_count()
 		ignore_positionals = True
 
 	if args.restart_fms:
