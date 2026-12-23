@@ -81,6 +81,7 @@ options:
   -p                        password for admin console or API testing file access
   -P, --process-info        metrics for FMS processes
   -S, --set SET             change log configuration options
+  -R, --report NAME         run the summary report of NAME
   --restart-fms             stop and start FileMaker Server service
   --start-fms               start the FileMaker Server service
   --stop-fms                stop the FileMaker Server service
@@ -94,20 +95,6 @@ options:
   -w, --watch-path          check for changes to a file or directory every 10 seconds, logging each change as it happens
   -V, --version             version info for fmslog and FMS components
 ```
-
----
-
-### --backup-runs
-
-Report backup starts recorded in Event.log, including their destination folder,
-duration when a matching schedule completion is logged, and observed clone and
-consistency-check results. `not logged` does not mean the operation was disabled;
-the relevant messages may be missing. Overlapping backups can make individual
-results ambiguous, in which case they are reported as unknown. An unscheduled
-backup has no schedule completion and is shown with `(no stop)`; after all its
-database results are logged, the next backup start is treated as its boundary.
-Schedules without a backup-start message cannot be identified as backup runs.
-This option scans the whole Event.log, like `--scheduled-script-runs`.
 
 ---
 
@@ -155,6 +142,16 @@ linked files from the total size you can get the total size of unique files in e
 
 On macOS, it is possible to have multiple target folders that FMS' will still resolve to the same location. Typically this is because
 the boot drive had been renamed at some point.
+
+### --backup-runs
+
+Report backup starts recorded in Event.log, including their destination folder, duration, and clone and
+consistency-check results. `not logged` does not mean the operation was disabled; the relevant messages
+may be missing. Overlapping backups can make individual results ambiguous, in which case they are
+reported as unknown. An unscheduled backup has no schedule completion and is shown with `(no stop)`;
+after all its database results are logged, the next backup start is treated as its boundary.
+Schedules without a backup-start message cannot be identified as backup runs.
+See also `--scheduled-script-runs`.
 
 ### -C, --check-connectivity
 Verify connectivity to various server components, and display SSL TLS version and hostnames. Where possible, both internal and external interfaces are checked, since
@@ -237,6 +234,15 @@ Specify the password for FMS admin console or API testing file access.
 
 ### -P, --process-info
 Display metrics for all processes running under the fmserver user. Metrics include process ID, CPU & memory usage, and process start time.
+
+### -R, --report NAME
+Run a named report. Available report names are:
+`access_count`: list frequency each database was opened, excluding script engine access
+`client_versions`: summarize the client versions used for access
+`device_access`:  lists unique device and database access entries from Access.log
+
+## --scheduled-script-runs
+List start time, duration, schedule name, and script name for all logged script schedule executions.
 
 ### -s, --succinct
 Shorten the output of log lines where possible. This includes things like redundant time zones and host names, and shortening some values (eg, Warning becomes Warn).

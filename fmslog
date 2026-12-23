@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.71 - 2026-12-03"
+VERSION = "0.72 - 2026-12-09"
 
 # Only using standard library modules.
 
@@ -42,6 +42,7 @@ import textwrap
 import threading
 import time
 import ssl
+import unicodedata
 from typing import Optional, Tuple
 import urllib.request, urllib.parse, urllib.error
 from contextlib import ExitStack
@@ -2491,11 +2492,6 @@ def get_db_directories() -> tuple:
 
 	event_log_path = get_log_path ('event')
 	default_path = scan_file_last_match (event_log_path, default_pathRE)
-
-	if default_path is None:
-		# Nothing in current log file, see if we can find in -old log.
-		event_log_path = event_log_path.replace ('.log', '-old.log')
-		default_path = scan_file_last_match (event_log_path, default_pathRE)
 	default_path = convert_filemaker_path (default_path)
 
 	secure_path = scan_file_last_match (event_log_path, secure_pathRE)
@@ -2783,6 +2779,7 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
 	parser.add_argument('-p', '--password', help='for FMS console access or API testing')
+	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report')
 	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
@@ -3261,7 +3258,7 @@ def print_crash_reports() -> str:
 					mtime = datetime.datetime.fromtimestamp(stat_info.st_mtime)
 					fmserver_files.append((entry.name, stat_info.st_size, mtime))
 	except PermissionError:
-		print('Permission denied, run with sudo or as root')
+		print_warning('Permission denied, run with sudo or as root')
 		return
 	
 	if fmserver_files:
@@ -3407,6 +3404,83 @@ def print_warning (msg: str):
 	Print a warning string with emphasis.
 	"""
 	print (warning_string (msg))
+
+
+def report_device_access (log_path: str = None):
+	"""Print a summary of database access by device using the Access.log."""
+
+	if log_path is None:
+		log_path = get_log_path ('access')
+
+	check_file_validity (log_path)
+	rows = {}
+	translation = str.maketrans ('"[]', '\t\t\t')
+	with open (log_path, 'r', encoding='utf-8', errors='replace', newline='') as logfile:
+		for line in logfile:
+			if 'opening database' not in line or '(FileMaker Script)' in line:
+				continue
+			line = line.removesuffix ('\n').translate (translation)
+			fields = line.split ('\t')
+			if len(fields) > 1:
+				line = '\t'.join (fields[index] for index in (5, 9, 11) if index < len(fields))
+			key = line.encode ('utf-8').lower()
+			if key not in rows or line.encode ('utf-8') < rows[key].encode ('utf-8'):
+				rows[key] = line
+
+	for key in sorted (rows):
+		row = rows[key]
+		formatted = []
+		column = 0
+		for char in row:
+			if char == '\t':
+				stop = next ((stop for stop in (50, 90, 110) if stop > column), column + 1)
+				formatted.append (' ' * (stop - column))
+				column = stop
+			else:
+				formatted.append (char)
+				if char == '\b':
+					column = max (0, column - 1)
+				elif not unicodedata.category (char).startswith ('C') and unicodedata.category (char) not in ('Mn', 'Me'):
+					column += 2 if unicodedata.east_asian_width (char) in ('W', 'F') else 1
+		print (''.join (formatted))
+
+
+def report_client_versions (log_path: str = None):
+	"""Print counts of client versions opening connections in Access.log."""
+	if log_path is None:
+		log_path = get_log_path ('access')
+
+	check_file_validity (log_path)
+	versions = defaultdict (int)
+	pattern = re.compile (r'using .* ([12][0-9][.][0-9].[0-9])')
+	with open (log_path, 'r', encoding='utf-8', errors='replace', newline='') as logfile:
+		for line in logfile:
+			if 'opening a connection' not in line or 'Server ' in line:
+				continue
+			for match in pattern.finditer (line):
+				versions[match.group(0)[7:]] += 1
+
+	for version in sorted (versions):
+		print (f'{versions[version]:4} {version}')
+
+
+def report_access_count (log_path: str = None):
+	"""Print counts of database-opening entries in Access.log."""
+	if log_path is None:
+		log_path = get_log_path ('access')
+
+	check_file_validity (log_path)
+	counts = defaultdict (int)
+	with open (log_path, 'r', encoding='utf-8', errors='replace', newline='') as logfile:
+		for line in logfile:
+			if 'opening database' not in line or '(FileMaker Script)' in line:
+				continue
+			fields = line.removesuffix ('\n').split ('"', 4)
+			name = fields[0] if len(fields) == 1 else fields[3] if len(fields) > 3 else ''
+			counts[name] += 1
+
+	for name in sorted (counts):
+		print (f'{counts[name]:4} {name}')
 
 
 #
@@ -4442,29 +4516,40 @@ def read_tail_time (file_path: str, lines_from_end: int) -> list:
 
 def scan_file_last_match (log_path: str, match_str: str) -> str:
 	"""
-	Scan the file at given path, returning the result of last found matching pattern.
-	Returns None if no matches were found or the file is not readable.
+	Scan the file at given path, returning the result of the last matching pattern.
+	If no match is found, also scan the corresponding -old.log file.
+	Returns None if no match is found in either file.
 	"""
+
+	log_paths = [log_path]
+	if log_path and log_path.endswith ('.log') and not log_path.endswith ('-old.log'):
+		log_paths.append (log_path[:-4] + '-old.log')
 
 	try:
 		check_file_validity (log_path)
 	except FileCheckError:
+		# if current log file does not exist give up immediately.
 		return None
 
 	line: str = None
 	line_num: int = 1
 	last_match: str = None
 
-	while True:
-		line = linecache.getline (log_path, line_num)
-		if line == '':
-			break
-		m = re.search (match_str, line)
-		if m:
-			last_match = m.group(1)
-		line_num += 1
+	# Scan main path, then the -old.log file if necessary.
+	for path in log_paths:
+		while True:
+			line = linecache.getline (path, line_num)
+			if line == '':
+				break
+			m = re.search (match_str, line)
+			if m:
+				last_match = m.group(1)
+			line_num += 1
 
-	return last_match
+		if last_match is not None:
+			return last_match
+
+	return None
 
 #
 #   s e n d _ s i g n a l _ t o _ p r o c e s s
@@ -4897,6 +4982,22 @@ def handle_named_options (args) -> bool:
 	
 	if args.process_info:
 		process_info()
+		ignore_positionals = True
+
+	if args.report is not None:
+		if args.report not in ('database_device_access', 'client_versions', 'access_count'):
+			print ('Error: unknown report name', file=sys.stderr)
+			raise SystemExit (1)
+		try:
+			if args.report == 'database_device_access':
+				report_device_access()
+			elif args.report == 'client_versions':
+				report_client_versions()
+			else:
+				report_access_count()
+		except (FileCheckError, OSError) as e:
+			print ('Error:', e, file=sys.stderr)
+			raise SystemExit (1)
 		ignore_positionals = True
 
 	if args.restart_fms:

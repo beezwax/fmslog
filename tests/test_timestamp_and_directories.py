@@ -106,7 +106,6 @@ class TimestampScanningTests(unittest.TestCase):
 			}):
 				self.assertEqual(NAMESPACE['read_tail_time'](str(path), 10), [3, 4])
 
-
 class DirectoryReportingTests(unittest.TestCase):
 	def test_cache_and_tmp_directories_are_reported_only_when_present(self):
 		with tempfile.TemporaryDirectory() as directory:
