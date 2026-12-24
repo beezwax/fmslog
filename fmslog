@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.74 - 2026-12-23"
+VERSION = "0.75 - 2026-12-24"
 
 # Only using standard library modules.
 
@@ -18,6 +18,7 @@ import base64
 from collections import defaultdict
 import datetime
 import math
+import ntpath
 import zipfile
 from enum import Enum
 import glob
@@ -92,20 +93,26 @@ def get_log_path (log: str) -> str:
 	locate the matching file. Returns None if an unknown log name or
 	if a file matching wildcard is not found.
 	"""
-	# TODO: convert Windows paths
-	#print ('log_path', LOG_PATHS [log])
 	try:
 		pathSuffix = LOG_SPECS [log]['path']
 	except KeyError:
 		print_warning (f'Error: {log} is an invalid log name')
 		return None
 
-	if pathSuffix[0] == '!':
-		full_path = None
-	elif pathSuffix[0] != '/':
-		full_path = BASE_PATH + '/' + LOG_SPECS[log]['path']
+	if platform.system() == 'Windows':
+		if pathSuffix.startswith('!'):
+			full_path = None
+		elif ntpath.isabs(pathSuffix):
+			full_path = ntpath.normpath(pathSuffix)
+		else:
+			full_path = ntpath.normpath(ntpath.join(BASE_PATH, pathSuffix))
 	else:
-		full_path = LOG_SPECS[log]['path']
+		if pathSuffix[0] == '!':
+			full_path = None
+		elif pathSuffix[0] != '/':
+			full_path = BASE_PATH + '/' + LOG_SPECS[log]['path']
+		else:
+			full_path = LOG_SPECS[log]['path']
 
 	if '*' in pathSuffix:
 		path_list = glob.glob (full_path)
@@ -154,7 +161,7 @@ MAXREADLEN = 1048576*10
 DEF_BASE_PATHS = {
 	'Darwin': '/Library/FileMaker Server',
 	'Linux': '/opt/FileMaker/FileMaker Server',
-	'Windows': 'C:/Programs/FileMaker/FileMaker Server'
+	'Windows': 'C:/Program Files/FileMaker/FileMaker Server'
 }
 
 FMS_BIN_SUFFIX = {
@@ -169,7 +176,7 @@ BASE_PATH = DEF_BASE_PATHS [platform.system()]
 CRASH_PATHS = {
 	'Darwin': '/Library/Logs/DiagnosticReports',
 	'Linux': '/var/crash',
-	'Windows': 'C:/Programs/FileMaker/FileMaker Server/Database Server'
+	'Windows': 'C:/Program Files/FileMaker/FileMaker Server/Database Server'
 }
 
 FMS_BIN_PATH = BASE_PATH + FMS_BIN_SUFFIX [platform.system()]
@@ -414,7 +421,7 @@ LOG_SPECS_BASE = {
 				'TIMESTAMP                 START          END             ELAPSED   OPERATION                         TARGET                                       IN         OUT        ELAPSED    WAIT     I/O       CLIENT NAME',
 		'shtb': [26,41,56,67,101,146,157,168,179,188,198],
 	},
-	
+
 	'trimlog': {
 		'path': 'Database Server/bin/trimlog.log',
 		'lghd': True,
@@ -3507,8 +3514,8 @@ def report_access_count (log_path: str = None):
 #	p r i n t _ b a c k u p _ r u n s
 #
 
-def print_backup_runs (log_path: str = None):
-	"""Report backup starts and observed clone and consistency-check results."""
+def report_backup_runs (log_path: str = None):
+	"""Print backup starts and observed clone and consistency-check results."""
 	if log_path is None:
 		log_path = get_log_path ('event')
 
@@ -3957,10 +3964,10 @@ def print_head (log_name: str, count: int, header: bool, succinct: bool) -> int:
 	return len (line_list) + header_count
 
 #
-#	p r i n t _ s c h e d u l e d _ s c r i p t _ r u n s
+#	r e p o r t _ s c h e d u l e d _ s c r i p t _ r u n s
 #
 
-def print_scheduled_script_runs (log_path: str = None):
+def report_scheduled_script_runs (log_path: str = None):
 	"""
 	Scan Event.log and print the start time, duration, schedule name, and
 	FileMaker script name of every script schedule run. Backup and other
@@ -4938,6 +4945,29 @@ def watch_file_system(paths, interval: float = 1.0) -> None:
 #	h a n d l e _ n a m e d _ o p t i o n s
 #
 
+def handle_reports (report_name: str):
+	report_names = (
+		'access_count',
+		'backup-runs',
+		'client_versions',
+		'device_access',
+		'scheduled-script-runs',
+	)
+	if report_name not in report_names:
+		print_warning ('Error: unknown report name')
+		raise SystemExit (1)
+	if report_name == 'device_access':
+		report_device_access()
+	elif report_name == 'client_versions':
+		report_client_versions()
+	elif report_name == 'access_count':
+		report_access_count()
+	elif report_name == 'backup-runs':
+		report_backup_runs()
+	else:
+		report_scheduled_script_runs()
+
+
 def handle_named_options (args) -> bool:
 	"""
 	Run through all possible named options (eg, -X or --xray) and
@@ -5002,26 +5032,7 @@ def handle_named_options (args) -> bool:
 		ignore_positionals = True
 
 	if args.report is not None:
-		report_names = (
-			'access_count',
-			'backup-runs',
-			'client_versions',
-			'device_access',
-			'scheduled-script-runs',
-		)
-		if args.report not in report_names:
-			print_warning ('Error: unknown report name')
-			raise SystemExit (1)
-		if args.report == 'device_access':
-			report_device_access()
-		elif args.report == 'client_versions':
-			report_client_versions()
-		elif args.report == 'access_count':
-			report_access_count()
-		elif args.report == 'backup-runs':
-			print_backup_runs()
-		else:
-			print_scheduled_script_runs()
+		handle_reports (args.report)
 		ignore_positionals = True
 
 	if args.restart_fms:
