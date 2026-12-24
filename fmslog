@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.73 - 2026-12-23"
+VERSION = "0.74 - 2026-12-23"
 
 # Only using standard library modules.
 
@@ -22,6 +22,7 @@ import zipfile
 from enum import Enum
 import glob
 import http.client
+import ipaddress
 import itertools
 import json
 import linecache
@@ -1376,12 +1377,15 @@ class FileMakerAdminAPI:
 		self.password = password
 		self.token = None
 		self.base_url = f'https://{host}/fmi/admin/api/v2'
-		
-		# Create SSL context that doesn't verify certificates (for localhost testing)
-		self.ssl_context = ssl.create_default_context()
-		self.ssl_context.check_hostname = False
-		self.ssl_context.verify_mode = ssl.CERT_NONE
 
+		# Create secure SSL context by default.
+		self.ssl_context = ssl.create_default_context()
+
+		if insecure_skip_tls_verify:
+			# Explicit testing-only opt-in for self-signed/local environments.
+			self.ssl_context.verify_mode = ssl.CERT_NONE
+			self.ssl_context.check_hostname = False
+	
 	def _make_request(self, endpoint, method='GET', data=None):
 		"""
 		Make an HTTP request to the FileMaker Admin API.
@@ -1643,10 +1647,11 @@ class FileMakerDAPI:
 		self.token = None
 		self.base_url = f'https://{host}/fmi/data/vLatest/databases/{self.database}'
 
-		# Create SSL context that doesn't verify certificates (for localhost testing)
 		self.ssl_context = ssl.create_default_context()
-		self.ssl_context.check_hostname = False
-		self.ssl_context.verify_mode = ssl.CERT_NONE
+		if host_requires_insecure(host):
+			# Create SSL context that doesn't verify certificates (for localhost testing)
+			self.ssl_context.check_hostname = False
+			self.ssl_context.verify_mode = ssl.CERT_NONE
 
 	def _make_request(self, endpoint, method='GET', data=None, use_basic_auth=False):
 		"""
@@ -1881,8 +1886,11 @@ class FileMakerODataAPI:
 		
 		# Create SSL context that doesn't verify certificates (for localhost testing)
 		self.ssl_context = ssl.create_default_context()
-		self.ssl_context.check_hostname = False
-		self.ssl_context.verify_mode = ssl.CERT_NONE
+		
+		if host_requires_insecure(host):
+			# Explicit testing-only opt-in for self-signed/local environments.
+			self.ssl_context.check_hostname = False
+			self.ssl_context.verify_mode = ssl.CERT_NONE
 
 	def _make_ppp_request(self, endpoint, method='GET', data=None) -> dict:
 		"""
@@ -2721,6 +2729,20 @@ def handle_set (noun: str, value: str):
 
 	if not valid_options:
 		print ('Error: unrecognized parameter(s) for set:', value, noun)
+
+#
+#	h o s t _ r e q u i r e s _ i n s e c u r e
+#
+
+def host_requires_insecure (host: str) -> bool:
+	"""Return whether host is localhost or an IPv4 or IPv6 address."""
+	if host.lower() == 'localhost':
+		return True
+	try:
+		ipaddress.ip_address (host)
+	except ValueError:
+		return False
+	return True
 
 #
 #	i n i t _ c u r s e s
@@ -4228,6 +4250,7 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 def print_tls_version (host: str, port=443) -> bool:
 	"""
 	Create connection to server and print the TLS version that was used.
+	OK to use insecure connection, since we are only checking the TLS info.
 	"""
 	
 	return_flag = False
@@ -4532,11 +4555,11 @@ def scan_file_last_match (log_path: str, match_str: str) -> str:
 		return None
 
 	line: str = None
-	line_num: int = 1
 	last_match: str = None
 
 	# Scan main path, then the -old.log file if necessary.
 	for path in log_paths:
+		line_num: int = 1
 		while True:
 			line = linecache.getline (path, line_num)
 			if line == '':
