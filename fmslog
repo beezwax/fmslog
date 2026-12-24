@@ -4250,7 +4250,6 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 def print_tls_version (host: str, port=443) -> bool:
 	"""
 	Create connection to server and print the TLS version that was used.
-	OK to use insecure connection, since we are only checking the TLS info.
 	"""
 	
 	return_flag = False
@@ -4260,6 +4259,7 @@ def print_tls_version (host: str, port=443) -> bool:
 	try:
 		sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
 		sock.settimeout (4)
+		# INSECURE CONNECTION OK, WE ARE ONLY CHECKING TLS INFO
 		ssock = context.wrap_socket(sock, server_hostname=host)
 		
 		# TODO: exception if FMS not running
