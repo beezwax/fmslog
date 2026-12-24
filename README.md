@@ -60,7 +60,6 @@ positional arguments (log name):
 
 options:
   -B, --backups             list scheduled backup sets present, including total number of files and size
-  --backup-runs             list backup runs recorded in the Event log
   -b, --begin BEGIN         start at first message on or after time or time interval in BEGIN
   -C, --check-connectivity [HOST]
                             test connectivity to FMS components, optionally using HOST for only external tests
@@ -85,7 +84,6 @@ options:
   --restart-fms             stop and start FileMaker Server service
   --start-fms               start the FileMaker Server service
   --stop-fms                stop the FileMaker Server service
-  --scheduled-script-runs   using the Event log, determine what schedules have run and their duration
   -s, --succinct            strip less useful details from log output (partially implemented)
   -t, --tail                wait for any new messages after printing current end of log
   --test-dapi               perform various operations using the Data API; requires the API_Testing file to be hosted on the server
@@ -142,16 +140,6 @@ linked files from the total size you can get the total size of unique files in e
 
 On macOS, it is possible to have multiple target folders that FMS' will still resolve to the same location. Typically this is because
 the boot drive had been renamed at some point.
-
-### --backup-runs
-
-Report backup starts recorded in Event.log, including their destination folder, duration, and clone and
-consistency-check results. `not logged` does not mean the operation was disabled; the relevant messages
-may be missing. Overlapping backups can make individual results ambiguous, in which case they are
-reported as unknown. An unscheduled backup has no schedule completion and is shown with `(no stop)`;
-after all its database results are logged, the next backup start is treated as its boundary.
-Schedules without a backup-start message cannot be identified as backup runs.
-See also `--scheduled-script-runs`.
 
 ### -C, --check-connectivity
 Verify connectivity to various server components, and display SSL TLS version and hostnames. Where possible, both internal and external interfaces are checked, since
@@ -238,11 +226,10 @@ Display metrics for all processes running under the fmserver user. Metrics inclu
 ### -R, --report NAME
 Run a named report. Available report names are:
 - `access_count`: list frequency each database was opened, excluding script engine access
+- `backup-runs`: report backup starts in Event.log, including their destination folder, duration, and clone and consistency-check results. Overlapping backups can make individual results ambiguous.
 - `client_versions`: summarize the client versions used for access
 - `device_access`:  lists unique device and database access entries from Access.log
-
-## --scheduled-script-runs
-List start time, duration, schedule name, and script name for all logged script schedule executions.
+- `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions.
 
 ### -s, --succinct
 Shorten the output of log lines where possible. This includes things like redundant time zones and host names, and shortening some values (eg, Warning becomes Warn).

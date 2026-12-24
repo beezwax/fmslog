@@ -2781,7 +2781,6 @@ def init_parser() -> argparse.ArgumentParser:
 		description='View FileMaker Server logs and set logging options.')
 
 	parser.add_argument('-B', '--backups', action='store_true', help='list paths & sizes of backup sets')
-	parser.add_argument('--backup-runs', action='store_true', help='list backup runs from the Event log')
 	parser.add_argument('-b', '--begin', nargs=1, help='start at first message on or after time or time interval')
 	parser.add_argument('--capture', nargs=1, metavar='ZIPFILE', help='save named logs to a zip archive; use -b to start at a timestamp')
 	parser.add_argument('-C', '--check-connectivity', dest='check_connectivity', nargs='?', const='', metavar='HOST', help='check connectivity of API endpoints, optionally using HOST for external tests')
@@ -2806,7 +2805,6 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
 	#parser.add_argument('--ssh', nargs=1, help='use the connection string to fetch logs from remote server')
-	parser.add_argument('--scheduled-script-runs', action='store_true', help='list script schedule runs')
 	parser.add_argument('--start-fms', action='store_true', help='start the FileMaker Server service')
 	parser.add_argument('--stop-fms', action='store_true', help='stop the FileMaker Server service')
 	parser.add_argument('-t', '--tail', dest='tail', action='store_true', help='wait for new messages; use --tail=SECONDS to set the interval')
@@ -4965,10 +4963,6 @@ def handle_named_options (args) -> bool:
 		print_backup_info ()
 		ignore_positionals = True
 
-	if args.backup_runs:
-		print_backup_runs()
-		ignore_positionals = True
-
 	if args.begin:
 		#print (args.begin[0])
 		TIMESTAMP_START = parse_begin_time (args.begin[0])
@@ -5008,15 +5002,26 @@ def handle_named_options (args) -> bool:
 		ignore_positionals = True
 
 	if args.report is not None:
-		if args.report not in ('device_access', 'client_versions', 'access_count'):
+		report_names = (
+			'access_count',
+			'backup-runs',
+			'client_versions',
+			'device_access',
+			'scheduled-script-runs',
+		)
+		if args.report not in report_names:
 			print_warning ('Error: unknown report name')
 			raise SystemExit (1)
 		if args.report == 'device_access':
 			report_device_access()
 		elif args.report == 'client_versions':
 			report_client_versions()
-		else:
+		elif args.report == 'access_count':
 			report_access_count()
+		elif args.report == 'backup-runs':
+			print_backup_runs()
+		else:
+			print_scheduled_script_runs()
 		ignore_positionals = True
 
 	if args.restart_fms:
@@ -5025,10 +5030,6 @@ def handle_named_options (args) -> bool:
 
 	if args.set:
 		handle_set (args.set[0], args.set[1])
-		ignore_positionals = True
-
-	if args.scheduled_script_runs:
-		print_scheduled_script_runs()
 		ignore_positionals = True
 
 	if args.start_fms:
