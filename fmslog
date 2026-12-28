@@ -8,13 +8,14 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.75 - 2026-12-24"
+VERSION = "0.75 - 2026-12-28"
 
 # Only using standard library modules.
 
 import argparse
 import base64
 #import curses
+import csv
 from collections import defaultdict
 import datetime
 import math
@@ -61,7 +62,8 @@ def get_fms_version() -> str:
 	"""
 	# TODO: handle if not installed
 	
-	if platform.system() == 'Darwin':
+	system = platform.system()
+	if system == 'Darwin':
 		try:
 			fmsout_lines = subprocess.run(
 				['/usr/sbin/pkgutil', '--pkg-info','com.filemaker.fms.worker.pkg'],
@@ -71,15 +73,39 @@ def get_fms_version() -> str:
 			return fmsout_lines[1].split(': ')[1]
 		except IndexError:
 			return None
-	elif platform.system() == 'Linux':
+	elif system == 'Linux':
 		try:
 			fmsout_lines = subprocess.run(['/usr/bin/apt-cache', 'policy', 'filemaker-server'], capture_output=True, text=True).stdout.split('\n')
 			return fmsout_lines[1].split(': ')[1]
 		except IndexError:
 			return None
 
-	if platform.system() == 'Windows':
-		return 'not implemented'
+	if system == 'Windows':
+		powershell = (
+			"$paths = @("
+			"'HKLM:\\SOFTWARE\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*',"
+			"'HKLM:\\SOFTWARE\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*'"
+			"); "
+			"$item = Get-ItemProperty $paths -ErrorAction SilentlyContinue | "
+			"Where-Object { $_.DisplayName -like 'FileMaker Server*' } | "
+			"Select-Object -First 1; "
+			"if ($item -and $item.DisplayVersion) { $item.DisplayVersion } "
+			"else { "
+			"$exe = 'C:\\Program Files\\FileMaker\\FileMaker Server\\Database Server\\fmserverd.exe'; "
+			"if (Test-Path $exe) { (Get-Item $exe).VersionInfo.ProductVersion } "
+			"}"
+		)
+		try:
+			result = subprocess.run(
+				['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', powershell],
+				capture_output=True,
+				text=True,
+				check=False
+			)
+			match = re.search(r'\d+(?:\.\d+)+', result.stdout)
+			return match.group(0) if match else None
+		except (FileNotFoundError, OSError):
+			return None
 	
 	return 'Unknown platform'
 
@@ -1388,10 +1414,10 @@ class FileMakerAdminAPI:
 		# Create secure SSL context by default.
 		self.ssl_context = ssl.create_default_context()
 
-		if insecure_skip_tls_verify:
+		if host_requires_insecure (host):
 			# Explicit testing-only opt-in for self-signed/local environments.
-			self.ssl_context.verify_mode = ssl.CERT_NONE
 			self.ssl_context.check_hostname = False
+			self.ssl_context.verify_mode = ssl.CERT_NONE
 	
 	def _make_request(self, endpoint, method='GET', data=None):
 		"""
@@ -2568,6 +2594,22 @@ def get_fmserverd_pid() -> int:
 	Return the process ID of the fmserverd process, or None if not running.
 	There will only be one such process on a given system.
 	"""
+	if platform.system() == 'Windows':
+		result = subprocess.run(
+			['tasklist', '/FI', 'IMAGENAME eq fmserverd.exe', '/FO', 'CSV', '/NH'],
+			capture_output=True,
+			text=True,
+			check=True
+		)
+		for row in csv.reader(result.stdout.splitlines()):
+			if len(row) > 1 and row[0].casefold() == 'fmserverd.exe':
+				try:
+					return int(row[1])
+				except ValueError:
+					continue
+		return None
+
+	# macOS or Ubuntu
 	fms_pid = None
 
 	try:
@@ -2807,7 +2849,7 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
 	parser.add_argument('-p', '--password', help='for FMS console access or API testing')
-	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report')
+	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report: access-count, backup-runs, client_versions, open-and-close, server-starts, device-access, scheduled-script-runs')
 	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
@@ -3509,9 +3551,61 @@ def report_access_count (log_path: str = None):
 	for name in sorted (counts):
 		print (f'{counts[name]:4} {name}')
 
+#
+#	r e p o r t _ o p e n _ a n d _ c l o s e
+#
+
+def report_open_and_close (log_path: str = None):
+	"""Print observed database open/close cycles, retaining missing endpoints."""
+	if log_path is None:
+		log_path = get_log_path ('event')
+
+	try:
+		check_file_validity (log_path)
+	except FileCheckError as e:
+		print ('Error:', e)
+		return
+
+	event_re = re.compile (r'\s(184|168)\s+\S+\s+(.*?)\s*$')
+	rows = []
+	pending = {}
+	with open (log_path, 'r', encoding='utf-8', errors='replace') as logfile:
+		for line in logfile:
+			match = event_re.search (line)
+			if match is None:
+				continue
+			timestamp = parse_log_timestamp (line)
+			if timestamp is None:
+				continue
+			code, message = match.groups()
+			match = re.fullmatch (
+				r'Opened database "(.*)"\.' if code == '184' else r'Database "(.*)" closed\.',
+				message)
+			if match is None:
+				continue
+			name = match.group(1)
+			if code == '184':
+				row = {'name': name, 'open': timestamp, 'close': None}
+				rows.append (row)
+				# A second open cannot supply the missing close of an earlier cycle.
+				pending[name] = row
+			else:
+				row = pending.pop (name, None)
+				if row is None:
+					row = {'name': name, 'open': None, 'close': timestamp}
+					rows.append (row)
+				else:
+					row['close'] = timestamp
+
+	print (f'{"OPENED":23}  {"CLOSED":23}  DATABASE')
+	for row in rows:
+		opened = '(not logged)' if row['open'] is None else f'{row["open"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
+		closed = '(not logged)' if row['close'] is None else f'{row["close"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
+		print (f'{opened:23}  {closed:23}  {row["name"]}')
+
 
 #
-#	p r i n t _ b a c k u p _ r u n s
+#	r e p o r t _ b a c k u p _ r u n s
 #
 
 def report_backup_runs (log_path: str = None):
@@ -3616,15 +3710,90 @@ def report_backup_runs (log_path: str = None):
 			f'{result_summary(run, "clone"):<20}  {result_summary(run, "check"):<20}  {run["folder"]}')
 
 #
+#	r e p o r t _ s e r v e r _ s t a r t s
+#
+
+def report_server_starts (log_path: str = None):
+	"""Print Database Server start attempts and their observed stop or crash times."""
+	if log_path is None:
+		log_path = get_log_path ('event')
+
+	try:
+		check_file_validity (log_path)
+	except FileCheckError as e:
+		print ('Error:', e)
+		return
+
+	event_re = re.compile (r'\s(703|162|704|952|701)\s+\S+\s+(.*?)\s*$')
+	version_re = re.compile (r'Starting Database Server (\d+(?:\.\d+)+)\b')
+	runs = []
+	active = None
+	with open (log_path, 'r', encoding='utf-8', errors='replace') as logfile:
+		for line in logfile:
+			match = event_re.search (line)
+			if match is None:
+				continue
+			timestamp = parse_log_timestamp (line)
+			if timestamp is None:
+				continue
+			code, message = match.groups()
+
+			if message == 'Starting Database Server process...':
+				run = {'start': timestamp, 'stop': None, 'stop_kind': None,
+					'stop_requested': None, 'version': None}
+				runs.append (run)
+				active = run
+			elif code == '162':
+				match = version_re.match (message)
+				if match is None:
+					continue
+				if active is None:
+					active = {'start': timestamp, 'stop': None, 'stop_kind': None,
+						'stop_requested': None, 'version': match.group(1)}
+					runs.append (active)
+				else:
+					active['version'] = match.group(1)
+			elif message == 'Stopping Database Server process...':
+				if active is not None:
+					active['stop_requested'] = timestamp
+			elif code in ('952', '701') and message in (
+				'Database Server process stopped.',
+				'Database Server process has terminated abnormally.',
+			):
+				stop_kind = 'stopped' if code == '952' else 'crashed'
+				if active is None:
+					run = {'start': None, 'stop': timestamp, 'stop_kind': stop_kind,
+						'stop_requested': None, 'version': None}
+					runs.append (run)
+				else:
+					active['stop'] = timestamp
+					active['stop_kind'] = stop_kind
+					active = None
+
+	print (f'{"START TIME":23}  {"STOP STATUS":32}  VERSION')
+	for run in runs:
+		start = '(not logged)' if run['start'] is None else f'{run["start"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
+		if run['stop'] is not None:
+			stop = f'{run["stop_kind"].upper()} {run["stop"]:%Y-%m-%d %H:%M:%S.%f}'[:31]
+		elif run['stop_requested'] is not None:
+			stop = f'STOPPING {run["stop_requested"]:%Y-%m-%d %H:%M:%S.%f}'[:32]
+		else:
+			stop = '(not logged)'
+		print (f'{start:23}  {stop:32}  {run["version"] or "(not logged)"}')
+
+#
 #	p r i n t _ f m t m p _ i n f o
 #
 
 def print_fmtmp_info():
 	"""
-	Display information about FMS' usage of FMTEMP* files in /tmp.
+	Display information about FMS' usage of FMTEMP* files.
 	"""
 	path_label = 'FMTMPFM files'
-	tmp_path = '/tmp/FMTEMPFM*'
+	if platform.system() == 'Windows':
+		tmp_path = 'C:/Windows/Temp/FMTEMPFM*'
+	else:
+		tmp_path = '/tmp/FMTEMPFM*'
 
 	path_list = glob.glob (tmp_path)
 	file_count = 0
@@ -3902,6 +4071,9 @@ def print_log_header (log_name:str, succinct: bool) -> int:
 #
 
 def print_head (log_name: str, count: int, header: bool, succinct: bool) -> int:
+	"""
+	Print the start of the log file, including the header if requested.
+	"""
     
 	line_list = []
 	line_counter = count
@@ -4587,6 +4759,7 @@ def send_signal_to_process(pid: int, signal='USR1') ->bool:
 	"""
 	Send a signal to a process, eg: kill -USR1 `pgrep fmserverd`
 	Implemented via shell instead of os.kill to allow use of sudo.
+	macOS or Ubuntu only.
 	Returns True if the signal was sent successfully.
 	"""
 		
@@ -4947,23 +5120,29 @@ def watch_file_system(paths, interval: float = 1.0) -> None:
 
 def handle_reports (report_name: str):
 	report_names = (
-		'access_count',
+		'access-count',
 		'backup-runs',
-		'client_versions',
-		'device_access',
+		'client-versions',
+		'open-and-close',
+		'server-starts',
+		'device-access',
 		'scheduled-script-runs',
 	)
 	if report_name not in report_names:
 		print_warning ('Error: unknown report name')
 		raise SystemExit (1)
-	if report_name == 'device_access':
+	if report_name == 'device-access':
 		report_device_access()
-	elif report_name == 'client_versions':
+	elif report_name == 'client-versions':
 		report_client_versions()
-	elif report_name == 'access_count':
+	elif report_name == 'access-count':
 		report_access_count()
 	elif report_name == 'backup-runs':
 		report_backup_runs()
+	elif report_name == 'open-and-close':
+		report_open_and_close()
+	elif report_name == 'server-starts':
+		report_server_starts()
 	else:
 		report_scheduled_script_runs()
 

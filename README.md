@@ -200,6 +200,22 @@ Disable the printing of any log column headers the command may use, and don't sk
 
 Normally, unless tailing a log or printing a log that does not have any fixed columns, the command includes its own column header as the first line for each log.
 
+### --host-info
+Display host status and configuration from the local FileMaker Server Admin API
+and `fmsadmin` CLI. Output includes database, client, and schedule counts, folder
+settings, license and server configuration, plug-in settings, and logging settings.
+
+Provide Admin Console credentials with `-u` and `-p`:
+
+```sh
+fmslog --host-info -u ADMIN_USER -p ADMIN_PASSWORD
+```
+
+The Admin API must be reachable on localhost and `fmsadmin` must be in the command
+PATH. TLS certificate verification is disabled for the localhost API connection.
+Passwords supplied on the command line may be visible in shell history or process
+listings; the output can also contain sensitive server configuration information.
+
 ### -i, --ignore-case
 If using the -f/--filter option, this option will cause any pattern searches to be case insensitive.
 
@@ -225,11 +241,13 @@ Display metrics for all processes running under the fmserver user. Metrics inclu
 
 ### -R, --report NAME
 Run a named report. Available report names are:
-- `access_count`: list frequency each database was opened, excluding script engine access
+- `access-count`: list frequency each database was opened, excluding script engine access
 - `backup-runs`: report backup starts in Event.log, including their destination folder, duration, and clone and consistency-check results. Overlapping backups can make individual results ambiguous.
-- `client_versions`: summarize the client versions used for access
-- `device_access`:  lists unique device and database access entries from Access.log
+- `client-versions`: summarize the client versions used for access
+- `device-access`:  lists unique device and database access entries from Access.log
+- `open-and-close`: list observed database open/close cycles in Event.log, with `OPENED`, `CLOSED`, and `DATABASE` columns. Failed opens and “being closed” requests are excluded.
 - `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions.
+- `server-starts`: list Database Server start attempts, observed stop or crash times, and the FileMaker Server version from Event.log.
 
 ### -s, --succinct
 Shorten the output of log lines where possible. This includes things like redundant time zones and host names, and shortening some values (eg, Warning becomes Warn).
