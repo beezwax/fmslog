@@ -3599,8 +3599,9 @@ def report_open_and_close (log_path: str = None):
 
 	print (f'{"OPENED":23}  {"CLOSED":23}  DATABASE')
 	for row in rows:
+		# Database may of been opened in a previous log file, so the open timestamp could be missing.
 		opened = '(not logged)' if row['open'] is None else f'{row["open"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
-		closed = '(not logged)' if row['close'] is None else f'{row["close"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
+		closed = '(open/not logged)' if row['close'] is None else f'{row["close"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
 		print (f'{opened:23}  {closed:23}  {row["name"]}')
 
 
@@ -3621,6 +3622,7 @@ def report_backup_runs (log_path: str = None):
 
 	start_re = re.compile (r'Schedule "(.*?)" (?:running\.|run now by )')
 	stop_re = re.compile (r'Schedule "(.*?)" completed\.')
+	abort_re = re.compile (r'Schedule "(.*?)" aborted')
 	backup_re = re.compile (r'Starting to back up (\d+) database\(s\) to folder "(.*?)"')
 	file_re = re.compile (r'Backup of "(.*?)" (?:completed|skipped)\b')
 	result_re = re.compile (r'(Clone|Consistency check) (succeeded|failed) on backup of database "(.*?)"')
@@ -3651,8 +3653,10 @@ def report_backup_runs (log_path: str = None):
 					if re.fullmatch (re.escape(name) + r'_\d{4}-\d{2}-\d{2}_\d{4}_InProgress', folder_name)
 				]
 				name = matching[0] if len(matching) == 1 else None
-				# Unscheduled backups have no schedule-completion event.
-				active = [run for run in active if run['name'] is not None or len(run['files']) < run['count']]
+				# Unscheduled backups have no schedule-completion event. A schedule can't overlap
+				# itself, so an earlier run of this one will never complete.
+				active = [run for run in active if (len(run['files']) < run['count']
+					if run['name'] is None else run['name'] != name)]
 				run = {'start': ts, 'stop': None, 'name': name, 'folder': folder,
 					'count': count, 'files': set(), 'clone': [], 'check': [], 'ambiguous': False}
 				runs.append (run)
@@ -3666,7 +3670,16 @@ def report_backup_runs (log_path: str = None):
 					if len(matching) == 1:
 						matching[0]['stop'] = ts
 						active.remove (matching[0])
-			elif code in ('460', '758', '639', '720') or ' on backup of database "' in message:
+			elif code == '152':
+				m = abort_re.search (message)
+				if m:
+					pending.pop (m.group(1), None)
+					active = [run for run in active if run['name'] != m.group(1)]
+			elif code == '703':
+				# Nothing still open survives a Database Server restart.
+				pending.clear()
+				active = []
+			elif code in ('460', '758', '639', '720', '1186') or ' on backup of database "' in message:
 				file_match = file_re.search (message)
 				result_match = result_re.search (message)
 				if not file_match and not result_match:
@@ -3724,7 +3737,7 @@ def report_server_starts (log_path: str = None):
 		print ('Error:', e)
 		return
 
-	event_re = re.compile (r'\s(703|162|704|952|701)\s+\S+\s+(.*?)\s*$')
+	event_re = re.compile (r'\s(703|162|704|488|490|952|701)\s+\S+\s+(.*?)\s*$')
 	version_re = re.compile (r'Starting Database Server (\d+(?:\.\d+)+)\b')
 	runs = []
 	active = None
@@ -3747,15 +3760,25 @@ def report_server_starts (log_path: str = None):
 				match = version_re.match (message)
 				if match is None:
 					continue
-				if active is None:
+				if active is None or active['stop'] is not None:
 					active = {'start': timestamp, 'stop': None, 'stop_kind': None,
 						'stop_requested': None, 'version': match.group(1)}
 					runs.append (active)
 				else:
 					active['version'] = match.group(1)
-			elif message == 'Stopping Database Server process...':
-				if active is not None:
+			elif message == 'Stopping Database Server process...' or (
+				code == '488' and message == 'Stopping Database Server...'
+			):
+				if active is not None and active['stop'] is None and active['stop_requested'] is None:
 					active['stop_requested'] = timestamp
+			elif code == '490' and message == 'Database Server stopped.':
+				if active is None:
+					active = {'start': None, 'stop': timestamp, 'stop_kind': 'stopped',
+						'stop_requested': None, 'version': None}
+					runs.append (active)
+				else:
+					active['stop'] = timestamp
+					active['stop_kind'] = 'stopped'
 			elif code in ('952', '701') and message in (
 				'Database Server process stopped.',
 				'Database Server process has terminated abnormally.',
@@ -3770,7 +3793,8 @@ def report_server_starts (log_path: str = None):
 					active['stop_kind'] = stop_kind
 					active = None
 
-	print (f'{"START TIME":23}  {"STOP STATUS":32}  VERSION')
+	print (f'{"START TIME":23}  {"STOP STATUS":32}  {"DURATION":>14}  VERSION')
+	now = datetime.datetime.now()
 	for run in runs:
 		start = '(not logged)' if run['start'] is None else f'{run["start"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
 		if run['stop'] is not None:
@@ -3778,8 +3802,18 @@ def report_server_starts (log_path: str = None):
 		elif run['stop_requested'] is not None:
 			stop = f'STOPPING {run["stop_requested"]:%Y-%m-%d %H:%M:%S.%f}'[:32]
 		else:
-			stop = '(not logged)'
-		print (f'{start:23}  {stop:32}  {run["version"] or "(not logged)"}')
+			stop = '(running/not logged)'
+		if run['start'] is None:
+			duration = '(not logged)'
+		else:
+			elapsed = (run['stop'] or now) - run['start']
+			millis = abs(elapsed) // datetime.timedelta (milliseconds=1)
+			hours, millis = divmod (millis, 3600000)
+			minutes, millis = divmod (millis, 60000)
+			seconds, millis = divmod (millis, 1000)
+			sign = '-' if elapsed < datetime.timedelta(0) else ''
+			duration = f'{sign}{hours}:{minutes:02d}:{seconds:02d}.{millis:03d}'
+		print (f'{start:23}  {stop:32}  {duration:>14}  {run["version"] or "(not logged)"}')
 
 #
 #	p r i n t _ f m t m p _ i n f o

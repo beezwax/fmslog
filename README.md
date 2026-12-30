@@ -247,7 +247,8 @@ Run a named report. Available report names are:
 - `device-access`:  lists unique device and database access entries from Access.log
 - `open-and-close`: list observed database open/close cycles in Event.log, with `OPENED`, `CLOSED`, and `DATABASE` columns. Failed opens and “being closed” requests are excluded.
 - `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions.
-- `server-starts`: list Database Server start attempts, observed stop or crash times, and the FileMaker Server version from Event.log.
+- `server-starts`: list Database Server start attempts, observed stop or crash times, duration, and the FileMaker Server version from Event.log. When no stop or crash is logged, duration is measured through the current time; it cannot be calculated if the start is missing.
+  The Database Server stop event is used when the process remains running; when a process-stop event follows, its timestamp is used instead.
 
 ### -s, --succinct
 Shorten the output of log lines where possible. This includes things like redundant time zones and host names, and shortening some values (eg, Warning becomes Warn).
