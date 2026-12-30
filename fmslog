@@ -4205,11 +4205,14 @@ def report_scheduled_script_runs (log_path: str = None):
 	  146  Schedule "X" run now by "user".                    (start, manual)
 	  689  Schedule "X" has started FileMaker script "Y".     (marks X as a script schedule; gives Y)
 	  150  Schedule "X" completed.                            (stop)
+	  152  Schedule "X" aborted; ...                          (stop, error)
+	   26  Client "X (FileMaker Script)" forced to close connection.  (stop, error)
 	"""
 
 	start_re = re.compile (r'Schedule "(.*?)" (?:running\.|run now by )')
 	script_re = re.compile (r'Schedule "(.*?)" has started FileMaker script "(.*)"')
 	stop_re = re.compile (r'Schedule "(.*?)" completed\.')
+	error_re = re.compile (r'Schedule "(.*?)" aborted|Client "(.*?) \(FileMaker Script\)" forced to close connection')
 
 	if log_path is None:
 		log_path = get_log_path ('event')
@@ -4251,6 +4254,17 @@ def report_scheduled_script_runs (log_path: str = None):
 				run = pending.pop (m.group(1), None)
 				if run and run['script'] is not None:
 					rows.append ((run['start'], format_duration (ts - run['start']), m.group(1), run['script']))
+				continue
+
+			m = error_re.search (line)
+			if m:
+				name = m.group(1) or m.group(2)
+				run = pending.get (name)
+				# Clients that aren't a running script schedule are left alone.
+				if run and run['script'] is not None:
+					del pending[name]
+					reason = 'aborted' if m.group(1) else 'forced to close'
+					rows.append ((run['start'], format_duration (ts - run['start']), name, f'{run["script"]}  [{reason}]'))
 
 	# Script schedules that started but have no completion message (still running, or log ended).
 	for name, run in pending.items():

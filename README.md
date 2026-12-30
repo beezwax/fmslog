@@ -248,7 +248,7 @@ Run a named report. Available report names are:
 - `event-errors`: list the `Error` level messages in Event.log
 - `event-warnings`: list the `Warning` level messages in Event.log
 - `open-and-close`: list observed database open/close cycles in Event.log, with `OPENED`, `CLOSED`, and `DATABASE` columns. Failed opens and “being closed” requests are excluded.
-- `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions.
+- `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions. Runs that were aborted or forced to close are marked after the script name.
 - `server-starts`: list Database Server start attempts, observed stop or crash times, duration, and the FileMaker Server version from Event.log. When no stop or crash is logged, duration is measured through the current time; it cannot be calculated if the start is missing.
   The Database Server stop event is used when the process remains running; when a process-stop event follows, its timestamp is used instead.
 
