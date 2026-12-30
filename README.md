@@ -245,6 +245,8 @@ Run a named report. Available report names are:
 - `backup-runs`: report backup starts in Event.log, including their destination folder, duration, and clone and consistency-check results. Overlapping backups can make individual results ambiguous.
 - `client-versions`: summarize the client versions used for access
 - `device-access`:  lists unique device and database access entries from Access.log
+- `event-errors`: list the `Error` level messages in Event.log
+- `event-warnings`: list the `Warning` level messages in Event.log
 - `open-and-close`: list observed database open/close cycles in Event.log, with `OPENED`, `CLOSED`, and `DATABASE` columns. Failed opens and “being closed” requests are excluded.
 - `scheduled-script-runs`: list start time, duration, schedule name, and script name for all logged script schedule executions.
 - `server-starts`: list Database Server start attempts, observed stop or crash times, duration, and the FileMaker Server version from Event.log. When no stop or crash is logged, duration is measured through the current time; it cannot be calculated if the start is missing.

@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.75 - 2026-12-28"
+VERSION = "0.76 - 2026-12-29"
 
 # Only using standard library modules.
 
@@ -2849,7 +2849,7 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
 	parser.add_argument('-p', '--password', help='for FMS console access or API testing')
-	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report: access-count, backup-runs, client_versions, open-and-close, server-starts, device-access, scheduled-script-runs')
+	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report: access-count, backup-runs, client_versions, open-and-close, server-starts, device-access, scheduled-script-runs, event-errors, event-warnings')
 	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
@@ -3650,7 +3650,7 @@ def report_backup_runs (log_path: str = None):
 				folder_name = folder.rstrip('/\\').replace('\\', '/').rsplit('/', 1)[-1]
 				matching = [
 					name for name in pending
-					if re.fullmatch (re.escape(name) + r'_\d{4}-\d{2}-\d{2}_\d{4}_InProgress', folder_name)
+					if re.fullmatch (re.escape(name) + r'(?:_\d{4}-\d{2}-\d{2}_\d{4})?_InProgress', folder_name)
 				]
 				name = matching[0] if len(matching) == 1 else None
 				# Unscheduled backups have no schedule-completion event. A schedule can't overlap
@@ -3721,6 +3721,27 @@ def report_backup_runs (log_path: str = None):
 		start = f'{run["start"]:%Y-%m-%d %H:%M:%S.%f}'[:23]
 		print (f'{start}  {duration:>14}  {run["name"] or "-":<20}  '
 			f'{result_summary(run, "clone"):<20}  {result_summary(run, "check"):<20}  {run["folder"]}')
+
+#
+#	r e p o r t _ e v e n t _ l e v e l
+#
+
+def report_event_level (level: str, log_path: str = None):
+	"""Print the Event.log messages having the given severity level."""
+	if log_path is None:
+		log_path = get_log_path ('event')
+
+	try:
+		check_file_validity (log_path)
+	except FileCheckError as e:
+		print ('Error:', e)
+		return
+
+	with open (log_path, 'r', encoding='utf-8', errors='replace') as logfile:
+		for line in logfile:
+			fields = line.split ('\t', 2)
+			if len(fields) == 3 and fields[1] == level:
+				print (line.rstrip('\r\n'))
 
 #
 #	r e p o r t _ s e r v e r _ s t a r t s
@@ -5157,6 +5178,8 @@ def handle_reports (report_name: str):
 		'access-count',
 		'backup-runs',
 		'client-versions',
+		'event-errors',
+		'event-warnings',
 		'open-and-close',
 		'server-starts',
 		'device-access',
@@ -5177,6 +5200,10 @@ def handle_reports (report_name: str):
 		report_open_and_close()
 	elif report_name == 'server-starts':
 		report_server_starts()
+	elif report_name == 'event-errors':
+		report_event_level ('Error')
+	elif report_name == 'event-warnings':
+		report_event_level ('Warning')
 	else:
 		report_scheduled_script_runs()
 
