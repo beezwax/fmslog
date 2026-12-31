@@ -2823,10 +2823,12 @@ def init_curses():
 #
 
 def normalize_tail_args(args):
-	"""Route the documented --tail=SECONDS form to its internal parser option."""
+	"""Route documented interval forms to their internal parser options."""
 	return [
 		'--tail-interval=' + arg.partition('=')[2]
-		if arg.startswith('--tail=') else arg
+		if arg.startswith('--tail=') else
+		'--monitor-interval=' + arg.partition('=')[2]
+		if arg.startswith('--monitor=') else arg
 		for arg in args
 	]
 
@@ -2859,6 +2861,8 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-k', '--close-files', action='store_true', help='close any open database files')
 	parser.add_argument('-L', '--list', action='store_true', help='list all log files, including size, date created & modified, sorted by modification time')
 	parser.add_argument('-m', '--merge', action='store_true', help='combine output of two or more logs based on the message timestamps')
+	parser.add_argument('-M', '--monitor', dest='monitor_interval', action='store_const', const=10.0, help='monitor FMS processes; use --monitor=SECONDS to set the interval')
+	parser.add_argument('--monitor-interval', dest='monitor_interval', type=float, metavar='SECONDS', default=None, help=argparse.SUPPRESS)
 	parser.add_argument('-n', '--number', nargs=1, default=['1s'], help='number of lines to print')
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
@@ -4713,6 +4717,209 @@ def process_info ():
 	for proc in ps_result:
 		print (proc)
 
+def process_time_seconds(value: str) -> float:
+	"""Parse ps CPU time, including the optional day prefix."""
+	days, separator, clock = value.partition('-')
+	if not separator:
+		clock = days
+		days = '0'
+	parts = clock.split(':')
+	if len(parts) not in (2, 3):
+		raise ValueError(f'Invalid process time: {value}')
+	return int(days) * 86400 + sum(float(part) * 60 ** index for index, part in enumerate(reversed(parts)))
+
+
+def linux_process_times(pid: int) -> tuple:
+	"""Read CPU time and process start ticks from Linux procfs."""
+	with open(f'/proc/{pid}/stat', encoding='utf-8') as stat_file:
+		line = stat_file.read()
+	parts = line.rsplit(')', 1)[1].split()
+	return (int(parts[11]) + int(parts[12])) / os.sysconf('SC_CLK_TCK'), int(parts[19])
+
+
+def fms_process_snapshot() -> dict:
+	"""Return a fresh snapshot of FMS processes keyed by PID."""
+	system = platform.system()
+	known_names = {'fmserverd', 'fmshelper', 'fmsgetpasskey', 'fmse', 'fmwpc'}
+	processes = {}
+	if system in ('Darwin', 'Linux'):
+		fields = 'pid=,ppid=,user=,rss=,vsz=,time=,lstart=,stat='
+		if system == 'Linux':
+			fields += ',nlwp='
+		fields += ',comm='
+		result = subprocess.run(
+			['ps', '-A', '-o', fields], capture_output=True, text=True, check=False)
+		if result.returncode:
+			raise RuntimeError(result.stderr.strip() or f'ps exited with status {result.returncode}')
+		for line in result.stdout.splitlines():
+			parts = line.split(None, 13 if system == 'Linux' else 12)
+			expected = 14 if system == 'Linux' else 13
+			if len(parts) != expected:
+				raise ValueError(f'Unexpected ps output: {line}')
+			pid = int(parts[0])
+			command = parts[-1]
+			name = os.path.basename(command)
+			processes[pid] = {
+				'pid': pid, 'ppid': int(parts[1]), 'owner': parts[2],
+				'rss': int(parts[3]) * 1024, 'virt': int(parts[4]) * 1024,
+				'cpu_time': process_time_seconds(parts[5]),
+				'start': ' '.join(parts[6:11]), 'status': parts[11],
+				'threads': int(parts[12]) if system == 'Linux' else None,
+				'name': name, 'path': command,
+			}
+	elif system == 'Windows':
+		script = (
+			"$ErrorActionPreference = 'Stop'; "
+			"$rows = @(Get-CimInstance Win32_Process | ForEach-Object { "
+			"[PSCustomObject]@{"
+			"pid=$_.ProcessId; ppid=$_.ParentProcessId; name=$_.Name; "
+			"path=$_.ExecutablePath; rss=$_.WorkingSetSize; virt=$_.VirtualSize; "
+			"cpu_time=$(if ($null -ne $_.KernelModeTime -and $null -ne $_.UserModeTime) "
+			"{ ([double]$_.KernelModeTime + [double]$_.UserModeTime) / 10000000 }); "
+			"start=$(if ($null -ne $_.CreationDate) { $_.CreationDate.ToUniversalTime().Ticks }); "
+			"threads=$_.ThreadCount; status='-'} }); "
+			"ConvertTo-Json -InputObject $rows -Compress"
+		)
+		result = subprocess.run(
+			['powershell.exe', '-NoProfile', '-NonInteractive', '-Command', script],
+			capture_output=True, text=True, check=False)
+		if result.returncode:
+			raise RuntimeError(result.stderr.strip() or f'PowerShell exited with status {result.returncode}')
+		for process in json.loads(result.stdout):
+			process['owner'] = ''
+			processes[int(process['pid'])] = process
+	else:
+		raise RuntimeError(f'Process monitoring is not supported on {system}')
+
+	base_path = BASE_PATH.replace('\\', '/').rstrip('/').casefold() + '/'
+	selected = {
+		pid for pid, proc in processes.items()
+		if proc['name'].casefold().removesuffix('.exe') in known_names
+		or (proc['owner'].casefold() == 'fmserver' and (
+			(system == 'Darwin' and (
+				not proc['path'].startswith(('/System/', '/bin/', '/sbin/', '/usr/'))
+				or proc['path'].startswith('/usr/local/')
+			))
+			or proc['name'].casefold().startswith('fms')
+			or proc['name'].casefold() in ('httpd', 'apache2', 'nginx')
+		))
+		or (proc['path'] or '').replace('\\', '/').casefold().startswith(base_path)
+	}
+	while True:
+		children = {
+			pid for pid, proc in processes.items()
+			if proc['ppid'] in selected and pid not in selected
+		}
+		if not children:
+			break
+		selected.update(children)
+
+	if system == 'Linux':
+		for pid in list(selected):
+			try:
+				processes[pid]['cpu_time'], processes[pid]['start'] = linux_process_times(pid)
+			except FileNotFoundError:
+				selected.remove(pid)
+
+	for pid in selected:
+		for field in ('rss', 'virt', 'cpu_time', 'start'):
+			if processes[pid][field] is None:
+				raise RuntimeError(f"Process {pid}: {field} is unavailable; check process access permissions")
+
+	if system == 'Darwin' and selected:
+		result = subprocess.run(
+			['ps', '-M', '-p', ','.join(str(pid) for pid in sorted(selected))],
+			capture_output=True, text=True, check=False)
+		if result.returncode:
+			print_warning(f"Could not read thread counts: {result.stderr.strip() or 'processes may have exited'}")
+		else:
+			counts = defaultdict(int)
+			for line in result.stdout.splitlines()[1:]:
+				match = re.match(r'^\s*(?:\S+\s+)?(\d+)\s', line)
+				if match:
+					counts[int(match.group(1))] += 1
+			for pid in selected:
+				processes[pid]['threads'] = counts.get(pid)
+
+	return {pid: processes[pid] for pid in selected}
+
+#
+#	w a i t _ f o r _ i n t e r v a l
+#
+
+def wait_for_interval(interval: float, message='Waiting...') -> None:
+	"""Show progress on a terminal without adding control characters to redirected output."""
+	if not sys.stdout.isatty():
+		time.sleep(interval)
+		return
+
+	spinner = itertools.cycle('-/|\\')
+	deadline = time.monotonic() + interval
+	try:
+		while True:
+			remaining = deadline - time.monotonic()
+			if remaining <= 0:
+				break
+			sys.stdout.write('\r' + message + next(spinner))
+			sys.stdout.flush()
+			time.sleep(min(0.2, remaining))
+	finally:
+		sys.stdout.write('\r' + ' ' * (len(message) + 1) + '\r')
+		sys.stdout.flush()
+
+
+def monitor_processes(interval: float) -> None:
+	"""Print process metrics repeatedly until interrupted."""
+	try:
+		previous = fms_process_snapshot()
+		previous_time = time.monotonic()
+		while True:
+			wait_for_interval(interval)
+			current = fms_process_snapshot()
+			now = time.monotonic()
+			elapsed = now - previous_time
+			timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
+			rows = []
+			for pid, proc in sorted(previous.items()):
+				if pid not in current or current[pid]['start'] != proc['start']:
+					rows.append((str(pid), proc['name'], '-', '-', '-', '-', '-', 'EXITED'))
+			for pid, proc in sorted(current.items()):
+				old = previous.get(pid)
+				cpu = '-'
+				if old and old['start'] == proc['start'] and elapsed > 0 and proc['cpu_time'] >= old['cpu_time']:
+					cpu = f"{100 * (proc['cpu_time'] - old['cpu_time']) / elapsed:.1f}"
+				threads = str(proc['threads']) if proc['threads'] is not None else '-'
+				state = proc['status']
+				if old is None or old['start'] != proc['start']:
+					state += ' NEW'
+				rows.append((
+					str(pid), proc['name'], cpu,
+					f"{proc['rss'] / 1048576:.1f}", f"{proc['virt'] / 1048576:.1f}",
+					threads, f"{proc['cpu_time']:.1f}", state,
+				))
+			rows.sort(key=lambda row: (row[1].casefold(), int(row[0])))
+			headers = ('PID', 'PROCESS', 'CPU%', 'RSS MiB', 'VIRT MiB',
+				'THREADS', 'CPU(s)', 'STATUS')
+			widths = [max(len(value) for value in column) for column in zip(headers, *rows)]
+
+			def format_row(row):
+				return '  '.join(
+					f'{value:<{width}}' if index in (1, 7) else f'{value:>{width}}'
+					for index, (value, width) in enumerate(zip(row, widths))
+				)
+
+			print('\n' + timestamp + '\n' + format_row(headers), flush=True)
+			for row in rows:
+				print(format_row(row), flush=True)
+			if not current:
+				print('No matching FMS processes', flush=True)
+			previous, previous_time = current, now
+	except KeyboardInterrupt:
+		return
+	except (OSError, RuntimeError, ValueError, KeyError, TypeError) as e:
+		print_error(f'Error monitoring FMS processes: {e}')
+		raise SystemExit(1)
+
 #
 #	r a n d o m _ s t r i n g
 #
@@ -4908,7 +5115,7 @@ class Spinner:
 	Implements a spinning cursor for longer running processes.
 	"""
 
-	def __init__(self, message, delay=0.1):
+	def __init__(self, message, delay=0.2):
 		self._screen_lock = None
 		self.spinner = itertools.cycle(['-', '/', '|', '\\'])
 		self.delay = delay
@@ -5339,6 +5546,10 @@ def handle_named_options (args) -> bool:
 	if args.network:
 		print_net_status()
 		ignore_positionals = True
+
+	if args.monitor_interval is not None:
+		monitor_processes(args.monitor_interval)
+		ignore_positionals = True
 	
 	if args.process_info:
 		process_info()
@@ -5399,6 +5610,10 @@ def main():
 		not math.isfinite(args.tail_interval) or args.tail_interval <= 0
 	):
 		parser.error('--tail interval must be a positive finite number')
+	if args.monitor_interval is not None and (
+		not math.isfinite(args.monitor_interval) or args.monitor_interval <= 0
+	):
+		parser.error('--monitor interval must be a positive finite number')
 	screen_lines_counter = 0					# if used, will start (num lines on screen * num screens) - space for prompt line
 
 	while True:

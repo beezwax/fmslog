@@ -75,6 +75,7 @@ options:
   -i, --ignore-case         make filter's regex case insensitive
   -k, --close-databases     close any open databases
   -L, --list                list all log files and crash reports, including size, date created & modified, sorted by modification time
+  -M, --monitor             repeatedly display FMS process metrics; use --monitor=SECONDS to set the interval
   -n, --number RANGE        quantity of lines to print
   -N, --network             network usage info
   -p                        password for admin console or API testing file access
@@ -226,6 +227,24 @@ Send signal to fmserverd process to close any open databases. This will occur as
 List all log names and paths for the current platform. For logs that are present, list their creation and modification timestamps and their size.
 Any FMS crash reports are also listed here.
 
+### -M, --monitor[=SECONDS]
+Monitor FileMaker Server processes until Ctrl-C. The default sampling interval is
+ten seconds; for example, `fmslog --monitor=5` samples every five seconds. For each
+FMS process, the sample shows PID, name, interval CPU percentage, resident/working-set memory
+(RSS), virtual memory (VIRT), thread count, total CPU time, and process
+status. CPU can exceed 100% when a process uses multiple cores. New processes show `NEW` and exited processes show
+`EXITED`; Processes are sorted by name, then PID.
+
+On macOS, detection excludes unrelated system executables owned by `fmserver`. On Linux,
+it includes `fmserver`-owned FMS and web-server processes. Both also include
+known FMS names and their descendants. Where executable paths are available,
+processes under the FMS installation path are also included. On Windows,
+detection uses the installation path, known names, and descendants.
+Some processes may be inaccessible without elevated permissions; shared system
+services not identifiable by these criteria are not included. Windows does not
+report a process status here. RSS totals across processes can double-count
+shared memory.
+
 ### -n, --number QUANTITY
 Number of log message lines or screens to print. For screens, add 's' as a suffix, e.g. '-n 2s' for two screens. Since some messages may not fit current screen size
 you may want to use the --truncate option to have an exact fit.
@@ -276,6 +295,8 @@ For toggle options, `enable`, `true`, and `1` enable the option; `disable`,
 Print messages as they are added to log files until user cancels with Ctrl-C.
 
 Use the form `--tail=<seconds>` to set how many seconds to wait between checks for new data.
+
+The `syslog` log can only be tailed by itself.
 
 ### --test-dapi
 Runs various operations in the test file to verify Data API functionality. You must specify the account (-u) and the password (-p) before the `--test-dapi` option.
