@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.77 - 2026-12-29"
+VERSION = "0.77 - 2026-12-30"
 
 # Only using standard library modules.
 
@@ -4815,6 +4815,8 @@ def fms_process_snapshot() -> dict:
 		selected.update(children)
 
 	if system == 'Linux':
+		# Shell script delays show up as a stream of NEW and EXITED processes.
+		selected = {pid for pid in selected if processes[pid]['name'] != 'sleep'}
 		for pid in list(selected):
 			try:
 				processes[pid]['cpu_time'], processes[pid]['start'] = linux_process_times(pid)
@@ -4880,6 +4882,7 @@ def monitor_processes(interval: float) -> None:
 			elapsed = now - previous_time
 			timestamp = datetime.datetime.now().strftime('%Y-%m-%d %H:%M:%S')
 			rows = []
+			cpu_percents = []
 			for pid, proc in sorted(previous.items()):
 				if pid not in current or current[pid]['start'] != proc['start']:
 					rows.append((str(pid), proc['name'], '-', '-', '-', '-', '-', 'EXITED'))
@@ -4887,7 +4890,8 @@ def monitor_processes(interval: float) -> None:
 				old = previous.get(pid)
 				cpu = '-'
 				if old and old['start'] == proc['start'] and elapsed > 0 and proc['cpu_time'] >= old['cpu_time']:
-					cpu = f"{100 * (proc['cpu_time'] - old['cpu_time']) / elapsed:.1f}"
+					cpu_percents.append(100 * (proc['cpu_time'] - old['cpu_time']) / elapsed)
+					cpu = f'{cpu_percents[-1]:.1f}'
 				threads = str(proc['threads']) if proc['threads'] is not None else '-'
 				state = proc['status']
 				if old is None or old['start'] != proc['start']:
@@ -4900,6 +4904,15 @@ def monitor_processes(interval: float) -> None:
 			rows.sort(key=lambda row: (row[1].casefold(), int(row[0])))
 			headers = ('PID', 'PROCESS', 'CPU%', 'RSS MiB', 'VIRT MiB',
 				'THREADS', 'CPU(s)', 'STATUS')
+			if current:
+				thread_counts = [proc['threads'] for proc in current.values() if proc['threads'] is not None]
+				rows.append((
+					'', 'TOTAL', f'{sum(cpu_percents):.1f}' if cpu_percents else '-',
+					f"{sum(proc['rss'] for proc in current.values()) / 1048576:.1f}",
+					f"{sum(proc['virt'] for proc in current.values()) / 1048576:.1f}",
+					str(sum(thread_counts)) if thread_counts else '-',
+					f"{sum(proc['cpu_time'] for proc in current.values()):.1f}", '',
+				))
 			widths = [max(len(value) for value in column) for column in zip(headers, *rows)]
 
 			def format_row(row):
@@ -4910,7 +4923,7 @@ def monitor_processes(interval: float) -> None:
 
 			print('\n' + timestamp + '\n' + format_row(headers), flush=True)
 			for row in rows:
-				print(format_row(row), flush=True)
+				print(format_row(row).rstrip(), flush=True)
 			if not current:
 				print('No matching FMS processes', flush=True)
 			previous, previous_time = current, now

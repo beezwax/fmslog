@@ -237,7 +237,7 @@ status. CPU can exceed 100% when a process uses multiple cores. New processes sh
 
 On macOS, detection excludes unrelated system executables owned by `fmserver`. On Linux,
 it includes `fmserver`-owned FMS and web-server processes. Both also include
-known FMS names and their descendants. Where executable paths are available,
+known FMS names and their descendants, though Linux omits `sleep` processes. Where executable paths are available,
 processes under the FMS installation path are also included. On Windows,
 detection uses the installation path, known names, and descendants.
 Some processes may be inaccessible without elevated permissions; shared system
