@@ -8,7 +8,7 @@ Author: Simon Brown on 10/15/2025
 Purpose: Display FileMaker Server logs, change logging options, and get resource usage.
 """
 
-VERSION = "0.76 - 2026-12-29"
+VERSION = "0.77 - 2026-12-29"
 
 # Only using standard library modules.
 
@@ -2010,7 +2010,7 @@ class FileMakerODataAPI:
 		"""
 		Delete all records in named table by executing the 'api . delete all records (name)' script.
 		"""
-		response = self.execute_script('api_delete_all_records', 'OData')
+		response = self.execute_script('api_delete_all_records', table)
 		return response
 	
 	def create_record(self, table: str, data: dict) -> str:
@@ -2059,7 +2059,21 @@ class FileMakerODataAPI:
 		
 		# from eluce2: To get metadata for just a single table, we must call /$metadata%23tableName (this is like the /$metadata#tableName that you often see returned in the context property, but with the hash url-encoded so it actually gets sent to the server)
 
-		endpoint = f'/{urllib.parse.quote(table)}?$filter=contains({field},\'{pattern}\')'
+		if not isinstance(field, str) or not field:
+			raise ValueError("Field name must be a non-empty string")
+		if not (field[0].isalpha() or field[0] == '_') or not all(
+			char.isalnum() or char == '_' for char in field
+		):
+			raise ValueError("Field name contains characters unsupported by the OData identifier syntax")
+		if not isinstance(table, str) or not table:
+			raise ValueError("Table name must be a non-empty string")
+		if not isinstance(pattern, str):
+			raise ValueError("Pattern must be a string")
+
+		escaped_pattern = pattern.replace("'", "''")
+		filter_expression = f"contains({field},'{escaped_pattern}')"
+		query = urllib.parse.urlencode({'$filter': filter_expression})
+		endpoint = f"/{urllib.parse.quote(table, safe='')}?{query}"
 		response = self._make_ppp_request(endpoint, method='GET')
 		
 		if response and 'value' in response:
@@ -2140,7 +2154,7 @@ def parse_log_timestamp (line: str) -> Optional[datetime.datetime]:
 		elif line [:7] == 'Thrift:':
 			return datetime.datetime.strptime(line [8:32], '%a %b %d %H:%M:%S %Y')
 	except (IndexError, ValueError):
-		pass
+		pass # OK to ignore lines that don't match any known timestamp format.
 
 	if line[10:11] in ('', ' ', '\t', '\r', '\n'):
 		remainder = line[10:].lstrip()
@@ -2849,7 +2863,7 @@ def init_parser() -> argparse.ArgumentParser:
 	parser.add_argument('-N', '--network', action='store_true', help='list connections and their status') # TODO: throwing "expected log name" error
 	parser.add_argument('-P', '--process-info', action='store_true', dest='process_info', help='list FMS related processes and their stats')
 	parser.add_argument('-p', '--password', help='for FMS console access or API testing')
-	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report: access-count, backup-runs, client_versions, open-and-close, server-starts, device-access, scheduled-script-runs, event-errors, event-warnings')
+	parser.add_argument('-R', '--report', metavar='NAME', help='run a named report: access-count, backup-runs, client_versions, device-access, event-errors, event-warnings,open-and-close, server-starts, scheduled-script-runs')
 	parser.add_argument('--restart-fms', action='store_true', help='restart the FileMaker Server service')
 	parser.add_argument('-S', '--set', nargs=2, help='change log configuration option')
 	parser.add_argument('-s', '--succinct', action='store_true', help='strip less useful details from log output')
@@ -4321,6 +4335,51 @@ def print_system_log (line_count: int = 100) -> int:
 
 	return line_count
 
+def follow_system_log (interval: float = 1.0) -> None:
+	"""
+	Follow the macOS or Linux system log, filtered for FMS messages.
+	The native log commands provide their own streaming behavior.
+	"""
+	system = platform.system()
+	if system == 'Darwin':
+		command = [
+			'/usr/bin/log', 'stream', '--info',
+			'--predicate',
+			'processImagePath CONTAINS "fmserverd" or processImagePath CONTAINS "fmsgetpasskey"',
+		]
+	elif system == 'Linux':
+		command = [
+			'/usr/bin/journalctl', '--follow', '--no-pager',
+			'--unit', 'fmshelper.service', '--since', 'now',
+		]
+	else:
+		print_error("This function is only supported on macOS and Ubuntu.")
+		return
+
+	try:
+		process = subprocess.Popen(
+			command,
+			stdout=subprocess.PIPE,
+			stderr=subprocess.PIPE,
+			text=True,
+		)
+		try:
+			for line in process.stdout:
+				print(line, end='')
+		except KeyboardInterrupt:
+			pass
+		finally:
+			if process.poll() is None:
+				process.terminate()
+			process.wait()
+
+		if process.returncode not in (0, -15):
+			error = process.stderr.read().strip()
+			if error:
+				print_error(f"Error: while following system log: {error}")
+	except OSError as e:
+		print_error(f"Error: while following system log: {e}")
+
 #
 #	p r i n t _ n e t _ s t a t u s
 #
@@ -4457,8 +4516,8 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 				#print ('unfiltered')
 				line_list = read_tail (log_path, line_count)
 	
-	# the actual line_count is now this:
-	line_count = len (line_list)
+		# the actual line_count is now this:
+		line_count = len (line_list)
 	
 	if line_count > 0:
 		if LOG_SPECS[log_name]['lghd'] and line_list[0] == 1:
@@ -5090,7 +5149,7 @@ def watch_file_system(paths, interval: float = 1.0) -> None:
 				except FileNotFoundError:
 					entries.pop(path, None)
 				except PermissionError:
-					pass
+					pass # OK to ignore if we have no access.
 			else:
 				entries[path] = (kind, info.st_size, info.st_mtime_ns)
 
@@ -5412,13 +5471,21 @@ def main():
 		# TAILING/FOLLOWING LOGS
 
 		if args.tail or args.tail_interval is not None:
+			if 'syslog' in args.logs:
+				if args.logs != ['syslog']:
+					print('Error: syslog tailing can only be used by itself')
+					sys.exit(1)
+
 			# Show existing context for each log.
 			for log_name in args.logs:
 				print_tail (log_name, 15, SHOW_HEADERS, SUCCINCT_MODE)
 				LAST_LOG_PRINTED = log_name # So TailPrint knows where we left off.
 
-			tailer = TailPrint (args.logs)
-			tailer.follow(args.tail_interval if args.tail_interval is not None else 1.0)
+			if args.logs == ['syslog']:
+				follow_system_log(args.tail_interval if args.tail_interval is not None else 1.0)
+			else:
+				tailer = TailPrint (args.logs)
+				tailer.follow(args.tail_interval if args.tail_interval is not None else 1.0)
 		
 			break
 		
