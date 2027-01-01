@@ -926,7 +926,6 @@ def check_connectivity(extern_addr=None):
 		check_webdirect_status(intern_addr, port=16002, useSSL=False)
 	check_webdirect_status(extern_addr)
 
-	# alternate: curl -vk -X DELETE https://127.0.0.1/fmi/admin/api/v2/user/auth/abcdef0123456789
 	print ()
 
 #
@@ -946,76 +945,6 @@ def check_file_validity (path: str):
 		raise FileCheckError (f"'{path}' is not readable")
 	if os.path.isdir(path):
 		raise FileCheckError (f"'{path}' is a directory")
-
-#
-#	t e s t _ d a p i _ f u n c t i o n s
-#
-
-def test_dapi_functions():
-	"""Test basic functionality of the Data API by creating, reading, and updating records in the API_Testing.fmp12 test file."""
-
-	if USER and PASSWORD:
-		dapi = FileMakerDAPI (username=USER, password=PASSWORD)
-		if not dapi.authenticate():
-			sys.exit(3)
-		
-		try:
-			# This also tests the ability to run a script.
-			print ('Deleting any pre-exising records...', flush=True, end='')
-			dapi.delete_all_records('DAPI')
-			print ('done')
-			print ('Creating new records...', flush=True, end='')
-			dapi.create_test_records('DAPI', 2000)
-			print ('done')
-			print ('Selecting a set of records...', flush=True, end='')
-			rec_list = dapi.select_records('DAPI','TextData','a')
-			print ('done')
-			print ('Updating a set of records...', flush=True, end='')
-
-			#	def update_test_records (self, table: str, id_list: list, field: str, source_pattern: str, dest_pattern: str) -> str:
-			dapi.update_test_records('DAPI', rec_list, 'TextData', 'a', 'B')
-			print ('done')
-		except urllib.error.HTTPError as e:
-			print ('Error:', str (e))
-			sys.exit(3)
-		finally:
-			dapi.invalidate_token()
-		
-	else:
-		print ('Error: must specify both user and password for DAPI test file')
-		sys.exit(3)
-
-#
-#	t e s t _ o d a t a _ f u n c t i o n s
-#
-
-def test_odata_functions():
-	"""Test basic functionality of the OData API by creating, reading, and updating records in the API_Testing.fmp12 test file."""
-
-	if USER and PASSWORD:
-		odata = FileMakerODataAPI (username=USER, password=PASSWORD)
-
-		try:
-			# This also tests the ability to run a script.
-			print ('Deleting any pre-exising records...', flush=True, end='')
-			odata.delete_all_records('OData')
-			print ('done')
-			print ('Creating new records...', flush=True, end='')
-			odata.create_test_records('OData', 2000)
-			print ('done')
-			print ('Selecting a set of records...', flush=True, end='')
-			rec_list = odata.select_records('OData','TextData','a')
-			print ('done')
-			print ('Updating a set of records...', flush=True, end='')
-	
-			#	def update_test_records (self, table: str, id_list: list, field: str, source_pattern: str, dest_pattern: str) -> str:
-			odata.update_test_records('OData', rec_list, 'TextData', 'a', 'B')
-			print ('done')
-		except urllib.error.HTTPError as e:
-			print ('Error:', str (e))
-			sys.exit(3)
-	else:
-		print ('Error: must specify both user and password for OData test file')
 
 #
 #	c h e c k _ t c p _ s t a t u s
@@ -4479,6 +4408,7 @@ def print_tail (log_name: str, count: int, header: bool, succinct: bool) -> int:
 	log_path =  get_log_path (log_name)
 
 	if not log_path:
+		print (f'Error: no log file found for {log_name}')
 		return -1
 
 	try:
@@ -5263,9 +5193,13 @@ class TailPrint:
 		
 		for log in log_names:
 			path = get_log_path (log)
+			# print_tail has already reported logs that can't be read.
 			if not path:
-				sys.exit (-1)
-			self.check_file_validity(path)
+				continue
+			try:
+				self.check_file_validity(path)
+			except FileCheckError:
+				continue
 			self.log_names.append (log)
 			self.log_paths.append (path)
 	
@@ -5336,6 +5270,77 @@ class TailPrint:
 			print (expand_tabs_for_line (log_name, line),end='')
 
 # =================
+
+#
+#	t e s t _ d a p i _ f u n c t i o n s
+#
+
+def test_dapi_functions():
+	"""Test basic functionality of the Data API by creating, reading, and updating records in the API_Testing.fmp12 test file."""
+
+	if USER and PASSWORD:
+		dapi = FileMakerDAPI (username=USER, password=PASSWORD)
+		if not dapi.authenticate():
+			sys.exit(3)
+		
+		try:
+			# This also tests the ability to run a script.
+			print ('Deleting any pre-exising records...', flush=True, end='')
+			dapi.delete_all_records('DAPI')
+			print ('done')
+			print ('Creating new records...', flush=True, end='')
+			dapi.create_test_records('DAPI', 2000)
+			print ('done')
+			print ('Selecting a set of records...', flush=True, end='')
+			rec_list = dapi.select_records('DAPI','TextData','a')
+			print ('done')
+			print ('Updating a set of records...', flush=True, end='')
+
+			#	def update_test_records (self, table: str, id_list: list, field: str, source_pattern: str, dest_pattern: str) -> str:
+			dapi.update_test_records('DAPI', rec_list, 'TextData', 'a', 'B')
+			print ('done')
+		except urllib.error.HTTPError as e:
+			print ('Error:', str (e))
+			sys.exit(3)
+		finally:
+			dapi.invalidate_token()
+		
+	else:
+		print ('Error: must specify both user and password for DAPI test file')
+		sys.exit(3)
+
+#
+#	t e s t _ o d a t a _ f u n c t i o n s
+#
+
+def test_odata_functions():
+	"""Test basic functionality of the OData API by creating, reading, and updating records in the API_Testing.fmp12 test file."""
+
+	if USER and PASSWORD:
+		odata = FileMakerODataAPI (username=USER, password=PASSWORD)
+
+		try:
+			# This also tests the ability to run a script.
+			print ('Deleting any pre-exising records...', flush=True, end='')
+			odata.delete_all_records('OData')
+			print ('done')
+			print ('Creating new records...', flush=True, end='')
+			odata.create_test_records('OData', 2000)
+			print ('done')
+			print ('Selecting a set of records...', flush=True, end='')
+			rec_list = odata.select_records('OData','TextData','a')
+			print ('done')
+			print ('Updating a set of records...', flush=True, end='')
+	
+			#	def update_test_records (self, table: str, id_list: list, field: str, source_pattern: str, dest_pattern: str) -> str:
+			odata.update_test_records('OData', rec_list, 'TextData', 'a', 'B')
+			print ('done')
+		except urllib.error.HTTPError as e:
+			print ('Error:', str (e))
+			sys.exit(3)
+	else:
+		print ('Error: must specify both user and password for OData test file')
+		sys.exit(3)
 
 #
 #	w a t c h _ f i l e _ s y s t e m
@@ -5728,6 +5733,8 @@ def main():
 				follow_system_log(args.tail_interval if args.tail_interval is not None else 1.0)
 			else:
 				tailer = TailPrint (args.logs)
+				if not tailer.log_paths:
+					sys.exit(1)
 				tailer.follow(args.tail_interval if args.tail_interval is not None else 1.0)
 		
 			break
