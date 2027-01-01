@@ -4875,6 +4875,7 @@ def monitor_processes(interval: float) -> None:
 	try:
 		previous = fms_process_snapshot()
 		previous_time = time.monotonic()
+		shown = {}
 		while True:
 			wait_for_interval(interval)
 			current = fms_process_snapshot()
@@ -4915,17 +4916,31 @@ def monitor_processes(interval: float) -> None:
 				))
 			widths = [max(len(value) for value in column) for column in zip(headers, *rows)]
 
-			def format_row(row):
-				return '  '.join(
-					f'{value:<{width}}' if index in (1, 7) else f'{value:>{width}}'
-					for index, (value, width) in enumerate(zip(row, widths))
-				)
+			def format_row(row, before=None):
+				cells = []
+				for index, (value, width) in enumerate(zip(row, widths)):
+					if index in (1, 7):
+						cells.append(f'{value:<{width}}')
+						continue
+					cell = f'{value:>{width}}'
+					if before and index > 1 and '-' not in (value, before[index]):
+						old_value = float(before[index])
+						change = float(value) - old_value
+						# Rounding keeps an exact 5% change from being lost to float error.
+						if change and round(abs(change) * 20, 6) >= round(old_value, 6):
+							color = TerminalColors.RED if change > 0 else TerminalColors.BLUE
+							cell = cell.replace(value, color + value + TerminalColors.END)
+					cells.append(cell)
+				return '  '.join(cells)
 
 			print('\n' + timestamp + '\n' + format_row(headers), flush=True)
+			use_color = sys.stdout.isatty()
 			for row in rows:
-				print(format_row(row).rstrip(), flush=True)
+				before = shown.get(row[:2]) if use_color and not row[-1].endswith('NEW') else None
+				print(format_row(row, before).rstrip(), flush=True)
 			if not current:
 				print('No matching FMS processes', flush=True)
+			shown = {row[:2]: row for row in rows}
 			previous, previous_time = current, now
 	except KeyboardInterrupt:
 		return
